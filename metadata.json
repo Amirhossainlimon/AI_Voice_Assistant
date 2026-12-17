@@ -1,0 +1,6 @@
+{
+  "name": "Zoya AI",
+  "description": "Your voice. Your world. Your Zoya. Real-time voice-to-voice AI companion.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
