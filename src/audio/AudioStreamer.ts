@@ -509,3 +509,40 @@ export function playTimerChime(): void {
   }
 }
 
+export function playWakeChime(): void {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioCtx) return;
+
+    const ctx = new AudioCtx();
+    const notes = [523.25, 783.99]; // C5 -> G5 crisp Siri-style wake ping
+    const startAt = ctx.currentTime + 0.01;
+
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const t = startAt + idx * 0.085;
+
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, t);
+
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(0.14, t + 0.018);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.28);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.32);
+    });
+
+    window.setTimeout(() => {
+      void ctx.close().catch(() => undefined);
+    }, 900);
+  } catch {
+    // Ignore autoplay restriction if audio context cannot start
+  }
+}

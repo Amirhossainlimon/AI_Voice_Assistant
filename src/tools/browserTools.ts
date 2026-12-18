@@ -21,13 +21,17 @@ export interface ToolActionEvent {
     | "setVibeMode"
     | "setTimerOrReminder"
     | "manageTimer"
-    | "lookupLiveInfo";
+    | "manageNote"
+    | "manageTask"
+    | "lookupLiveInfo"
+    | "windowsAction";
   label: string;
   url?: string;
   detail?: string;
   mood?: VisualMood;
   autoOpened?: boolean;
   popupBlocked?: boolean;
+  isError?: boolean;
   timestamp: number;
 }
 
@@ -57,6 +61,19 @@ export interface ToolExecutionCallbacks {
     url: string;
     platform: string;
   }) => void;
+  onManageNote?: (params: {
+    action: "add" | "list" | "delete";
+    title?: string;
+    content?: string;
+    keyword?: string;
+  }) => Record<string, unknown>;
+  onManageTask?: (params: {
+    action: "add" | "list" | "complete" | "delete";
+    title?: string;
+    priority?: "low" | "normal" | "high";
+    dueText?: string;
+    keyword?: string;
+  }) => Record<string, unknown>;
 }
 
 const VALID_MOODS = new Set<VisualMood>(["violet", "crimson", "cyan", "amber"]);
@@ -647,6 +664,76 @@ export function executeBrowserToolSync(
         });
       }
 
+      return outcome;
+    }
+
+    case "manageNote": {
+      const rawAction =
+        typeof args.action === "string" ? args.action.toLowerCase().trim() : "list";
+      const action: "add" | "list" | "delete" =
+        rawAction === "add" || rawAction === "delete" ? rawAction : "list";
+      const title = typeof args.title === "string" ? args.title.trim() : undefined;
+      const content = typeof args.content === "string" ? args.content.trim() : undefined;
+      const keyword = typeof args.keyword === "string" ? args.keyword.trim() : undefined;
+
+      const outcome = callbacks.onManageNote?.({
+        action,
+        title,
+        content,
+        keyword,
+      }) ?? { success: false, error: "Notes store unavailable." };
+
+      if (action !== "list") {
+        callbacks.onActionEvent({
+          id: eventId,
+          name: "manageNote",
+          label: action === "add" ? `Saved note${title ? `: ${title}` : ""}` : "Updated notes",
+          detail: content || keyword,
+          autoOpened: true,
+          timestamp: Date.now(),
+        });
+      }
+      return outcome;
+    }
+
+    case "manageTask": {
+      const rawAction =
+        typeof args.action === "string" ? args.action.toLowerCase().trim() : "list";
+      const action: "add" | "list" | "complete" | "delete" =
+        rawAction === "add" || rawAction === "complete" || rawAction === "delete"
+          ? rawAction
+          : "list";
+      const title = typeof args.title === "string" ? args.title.trim() : undefined;
+      const rawPrio =
+        typeof args.priority === "string" ? args.priority.toLowerCase().trim() : "normal";
+      const priority: "low" | "normal" | "high" =
+        rawPrio === "high" || rawPrio === "low" ? rawPrio : "normal";
+      const dueText = typeof args.dueText === "string" ? args.dueText.trim() : undefined;
+      const keyword = typeof args.keyword === "string" ? args.keyword.trim() : undefined;
+
+      const outcome = callbacks.onManageTask?.({
+        action,
+        title,
+        priority,
+        dueText,
+        keyword,
+      }) ?? { success: false, error: "Tasks store unavailable." };
+
+      if (action !== "list") {
+        callbacks.onActionEvent({
+          id: eventId,
+          name: "manageTask",
+          label:
+            action === "add"
+              ? `Task added: ${title || "New task"}`
+              : action === "complete"
+                ? `Completed task`
+                : `Removed task`,
+          detail: dueText || keyword,
+          autoOpened: true,
+          timestamp: Date.now(),
+        });
+      }
       return outcome;
     }
 

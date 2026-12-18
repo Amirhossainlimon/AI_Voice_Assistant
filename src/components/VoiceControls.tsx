@@ -59,36 +59,45 @@ export function VoiceControls({
   onStopSession,
   onCycleMood,
 }: VoiceControlsProps) {
-  const isLive = visualState === "listening" || visualState === "speaking";
+  const isLive =
+    visualState === "listening" ||
+    visualState === "thinking" ||
+    visualState === "speaking";
   const isConnecting = visualState === "connecting";
   const isDisconnected = visualState === "disconnected";
   const style = MOOD_BUTTON_STYLES[mood];
 
   const primaryLabel =
-    visualState === "idle"
+    visualState === "idle" || visualState === "standby"
       ? "Start voice session with Zoya"
       : isDisconnected
         ? "Reconnect voice session with Zoya"
         : isConnecting
           ? "Cancel connection"
-          : visualState === "speaking"
-            ? "Interrupt Zoya"
-            : isMuted
-              ? "Unmute microphone"
-              : "Mute microphone";
+          : visualState === "thinking"
+            ? "Zoya is executing command"
+            : visualState === "speaking"
+              ? "Interrupt Zoya"
+              : isMuted
+                ? "Unmute microphone"
+                : "Mute microphone";
 
   const actionCaption =
-    visualState === "idle"
-      ? "Tap to speak"
-      : isDisconnected
-        ? "Tap to reconnect"
-        : isConnecting
-          ? "Connecting…"
-          : visualState === "speaking"
-            ? "Tap to interrupt"
-            : isMuted
-              ? "Mic muted"
-              : "Listening live";
+    visualState === "standby"
+      ? 'Say "Hey Zoya" or tap to speak'
+      : visualState === "idle"
+        ? "Tap to speak"
+        : isDisconnected
+          ? "Tap to reconnect"
+          : isConnecting
+            ? "Connecting…"
+            : visualState === "thinking"
+              ? "Thinking…"
+              : visualState === "speaking"
+                ? "Tap to interrupt"
+                : isMuted
+                  ? "Mic muted"
+                  : "Listening live";
 
   return (
     <div className="flex flex-col items-center gap-3">
@@ -127,23 +136,27 @@ export function VoiceControls({
 
         {/* Center Large Glowing Circular Mic / Power / Reconnect Button */}
         <div className="relative flex items-center justify-center">
-          {(isLive || isConnecting) && (
+          {(isLive || isConnecting || visualState === "standby") && (
             <motion.span
               aria-hidden="true"
               animate={
-                isConnecting
+                isConnecting || visualState === "thinking"
                   ? { rotate: 360 }
-                  : { scale: [1, 1.14, 1], opacity: [0.55, 0.25, 0.55] }
+                  : visualState === "standby"
+                    ? { scale: [1, 1.1, 1], opacity: [0.42, 0.16, 0.42] }
+                    : { scale: [1, 1.14, 1], opacity: [0.55, 0.25, 0.55] }
               }
               transition={
-                isConnecting
+                isConnecting || visualState === "thinking"
                   ? { repeat: Infinity, duration: 1.4, ease: "linear" }
-                  : { repeat: Infinity, duration: 2.2, ease: "easeInOut" }
+                  : { repeat: Infinity, duration: visualState === "standby" ? 2.8 : 2.2, ease: "easeInOut" }
               }
               className={`pointer-events-none absolute -inset-2 rounded-full border ${
-                isConnecting
+                isConnecting || visualState === "thinking"
                   ? "border-t-pink-400 border-r-violet-400 border-b-transparent border-l-transparent border-2"
-                  : style.ringBorder
+                  : visualState === "standby"
+                    ? "border-emerald-400/45"
+                    : style.ringBorder
               }`}
             />
           )}
@@ -158,7 +171,9 @@ export function VoiceControls({
               boxShadow:
                 isMuted && visualState === "listening"
                   ? "0 0 24px -6px rgba(244, 114, 182, 0.45)"
-                  : style.primaryShadow,
+                  : visualState === "standby"
+                    ? "0 0 36px -6px rgba(52, 211, 153, 0.5)"
+                    : style.primaryShadow,
             }}
             className={`relative flex h-[70px] w-[70px] cursor-pointer items-center justify-center rounded-full bg-gradient-to-br text-white transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-4 focus-visible:ring-offset-[#05040a] sm:h-[76px] sm:w-[76px] ${
               isMuted && visualState === "listening"
@@ -166,7 +181,7 @@ export function VoiceControls({
                 : style.primaryGradient
             }`}
           >
-            {isConnecting ? (
+            {isConnecting || visualState === "thinking" ? (
               <span
                 className="h-7 w-7 rounded-full border-2 border-white/30 border-t-white animate-spin"
                 aria-hidden="true"

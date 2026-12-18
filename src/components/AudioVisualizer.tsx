@@ -3,8 +3,10 @@ import { VisualMood } from "../tools/browserTools";
 
 export type VisualVoiceState =
   | "idle"
+  | "standby"
   | "connecting"
   | "listening"
+  | "thinking"
   | "speaking"
   | "disconnected";
 
@@ -148,20 +150,28 @@ export function AudioVisualizer({
       const targetEnergy =
         currentState === "idle" || currentState === "disconnected"
           ? 0.035
-          : currentState === "connecting"
-            ? 0.16
-            : mutedRef.current && currentState === "listening"
-              ? 0.025
-              : rawEnergy;
+          : currentState === "standby"
+            ? 0.085
+            : currentState === "thinking"
+              ? 0.22
+              : currentState === "connecting"
+                ? 0.16
+                : mutedRef.current && currentState === "listening"
+                  ? 0.025
+                  : rawEnergy;
 
       smoothedEnergy += (targetEnergy - smoothedEnergy) * 0.2;
       phase += prefersReducedMotion
         ? 0.004
         : currentState === "speaking"
           ? 0.044
-          : currentState === "connecting"
-            ? 0.065
-            : 0.017;
+          : currentState === "thinking"
+            ? 0.056
+            : currentState === "connecting"
+              ? 0.065
+              : currentState === "standby"
+                ? 0.022
+                : 0.017;
 
       ctx.clearRect(0, 0, w, h);
 
@@ -187,7 +197,13 @@ export function AudioVisualizer({
       }
 
       const activeRgb =
-        currentState === "listening" ? palette.listening : palette.primary;
+        currentState === "listening"
+          ? palette.listening
+          : currentState === "standby"
+            ? "52, 211, 153"
+            : currentState === "thinking"
+              ? "244, 114, 182"
+              : palette.primary;
 
       // Deep ambient radial halo behind avatar
       const haloRadius = avatarRadius * (2.05 + smoothedEnergy * 0.85);
@@ -202,11 +218,15 @@ export function AudioVisualizer({
       const haloAlpha =
         currentState === "speaking"
           ? 0.34 + smoothedEnergy * 0.26
-          : currentState === "listening"
-            ? 0.22 + smoothedEnergy * 0.22
-            : currentState === "connecting"
-              ? 0.24
-              : 0.14;
+          : currentState === "thinking"
+            ? 0.28 + Math.sin(phase * 1.4) * 0.08
+            : currentState === "listening"
+              ? 0.22 + smoothedEnergy * 0.22
+              : currentState === "standby"
+                ? 0.18 + Math.sin(phase * 0.9) * 0.05
+                : currentState === "connecting"
+                  ? 0.24
+                  : 0.14;
 
       halo.addColorStop(0, `rgba(${activeRgb}, ${haloAlpha})`);
       halo.addColorStop(0.5, `rgba(${palette.highlight}, ${haloAlpha * 0.32})`);
@@ -226,8 +246,8 @@ export function AudioVisualizer({
       ctx.arc(cx, cy, avatarRadius + 6, 0, Math.PI * 2);
       ctx.stroke();
 
-      // Connecting rotating arcs
-      if (currentState === "connecting") {
+      // Connecting / Thinking rotating arcs
+      if (currentState === "connecting" || currentState === "thinking") {
         ctx.strokeStyle = `rgba(${palette.primary}, 0.9)`;
         ctx.lineWidth = 2.5;
         ctx.lineCap = "round";

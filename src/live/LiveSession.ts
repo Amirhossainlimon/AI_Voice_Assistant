@@ -12,11 +12,21 @@ import {
   ToolCallPayload,
   VisualMood,
 } from "../tools/browserTools";
+import {
+  executeWindowsToolAsync,
+  isWindowsToolName,
+  PendingWindowsConfirmation,
+  WindowsBridgeStatus,
+  WindowsCatalog,
+  WindowsExecutionStatus,
+  WindowsSystemInfo,
+} from "../tools/windowsBridge";
 
 export type SessionState =
   | "disconnected"
   | "connecting"
   | "listening"
+  | "thinking"
   | "speaking";
 
 export type { VoicePreset };
@@ -57,11 +67,31 @@ export interface LiveSessionCallbacks {
     platform: string;
   }) => void;
   onLiveInfo?: (info: LiveInfoPayload) => void;
+  onTranscript?: (entry: { role: "user" | "zoya"; text: string }) => void;
+  onTurnComplete?: () => void;
+  onManageNote?: (params: {
+    action: "add" | "list" | "delete";
+    title?: string;
+    content?: string;
+    keyword?: string;
+  }) => Record<string, unknown>;
+  onManageTask?: (params: {
+    action: "add" | "list" | "complete" | "delete";
+    title?: string;
+    priority?: "low" | "normal" | "high";
+    dueText?: string;
+    keyword?: string;
+  }) => Record<string, unknown>;
+  onWindowsStatusChange?: (status: WindowsBridgeStatus) => void;
+  onWindowsExecutionStatus?: (status: WindowsExecutionStatus) => void;
+  onWindowsConfirmation?: (pending: PendingWindowsConfirmation) => void;
+  onWindowsSystemInfo?: (info: WindowsSystemInfo) => void;
 }
 
 type ServerMessage =
   | { type: "ready"; voice: string; vibe?: string }
   | { type: "audio"; data: string }
+  | { type: "transcript"; role: "user" | "zoya"; text: string }
   | { type: "interrupted" }
   | { type: "turn_complete" }
   | { type: "tool_call"; functionCalls: ToolCallPayload[] }
@@ -81,6 +111,7 @@ export class LiveSession {
   private audioStreamer: AudioStreamer | null = null;
   private state: SessionState = "disconnected";
   private isDisconnecting = false;
+  private pendingInitialCommand: string | null = null;
 
   constructor(callbacks: LiveSessionCallbacks) {
     this.callbacks = callbacks;
@@ -100,11 +131,17 @@ export class LiveSession {
   public async connect(
     voice: VoicePreset = "Aoede",
     vibe: ZoyaVibeMode = "playful",
-    memory?: ZoyaMemoryProfile
+    memory?: ZoyaMemoryProfile,
+    windowsContext?: {
+      status: WindowsBridgeStatus;
+      catalog?: WindowsCatalog | null;
+    },
+    initialCommand?: string
   ): Promise<void> {
     if (this.state !== "disconnected") return;
 
     this.isDisconnecting = false;
+    this.pendingInitialCommand = initialCommand?.trim() || null;
     this.callbacks.onError(null);
     this.setState("connecting");
 
@@ -160,6 +197,13 @@ export class LiveSession {
                   preferences: memory.preferences.map((item) => item.text),
                 }
               : undefined,
+            windowsContext: windowsContext
+              ? {
+                  status: windowsContext.status,
+                  projects: Object.keys(windowsContext.catalog?.projects ?? {}),
+                  apps: (windowsContext.catalog?.apps ?? []).map((a) => a.label),
+                }
+              : undefined,
             localTimeIso: new Date().toISOString(),
             timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           })
@@ -181,10 +225,23 @@ export class LiveSession {
         case "ready": {
           streamer.startCapture();
           this.setState("listening");
+          if (this.pendingInitialCommand) {
+            const cmd = this.pendingInitialCommand;
+            this.pendingInitialCommand = null;
+            this.sendUserText(cmd);
+          }
           break;
         }
         case "audio": {
           streamer.enqueueOutputAudio(msg.data);
+          break;
+        }
+        case "transcript": {
+          this.callbacks.onTranscript?.({ role: msg.role, text: msg.text });
+          break;
+        }
+        case "turn_complete": {
+          this.callbacks.onTurnComplete?.();
           break;
         }
         case "interrupted": {
@@ -195,7 +252,10 @@ export class LiveSession {
           break;
         }
         case "tool_call": {
-          this.handleToolCalls(msg.functionCalls);
+          if (this.state === "listening") {
+            this.setState("thinking");
+          }
+          void this.handleToolCalls(msg.functionCalls);
           break;
         }
         case "live_info": {
@@ -235,28 +295,66 @@ export class LiveSession {
     };
   }
 
-  private handleToolCalls(calls: ToolCallPayload[]): void {
+  private async handleToolCalls(calls: ToolCallPayload[]): Promise<void> {
     if (!calls || calls.length === 0) return;
 
-    const functionResponses = calls.map((call) => {
-      const result = executeBrowserToolSync(call, {
-        onMoodChange: this.callbacks.onMoodChange,
-        onActionEvent: this.callbacks.onToolAction,
-        onControlVoice: this.callbacks.onControlVoice,
-        onRememberFact: this.callbacks.onRememberFact,
-        onForgetFact: this.callbacks.onForgetFact,
-        onVibeChange: this.callbacks.onVibeChange,
-        onSetTimer: this.callbacks.onSetTimer,
-        onManageTimer: this.callbacks.onManageTimer,
-        onRecordLink: this.callbacks.onRecordLink,
-      });
+    const functionResponses = await Promise.all(
+      calls.map(async (call) => {
+        if (isWindowsToolName(call.name)) {
+          const result = await executeWindowsToolAsync(
+            call.name,
+            call.args ?? {},
+            {
+              onStatusChange: this.callbacks.onWindowsStatusChange,
+              onExecutionStatus: this.callbacks.onWindowsExecutionStatus,
+              onRequestConfirmation: this.callbacks.onWindowsConfirmation,
+              onSystemInfo: this.callbacks.onWindowsSystemInfo,
+              onActionFeedback: (fb) => {
+                this.callbacks.onToolAction({
+                  id: call.id || `${call.name}-${Date.now()}`,
+                  name: "windowsAction",
+                  label: fb.label,
+                  detail: fb.detail,
+                  isError: fb.isError,
+                  autoOpened: !fb.isError,
+                  timestamp: Date.now(),
+                });
+              },
+            }
+          );
 
-      return {
-        id: call.id,
-        name: call.name,
-        response: result,
-      };
-    });
+          return {
+            id: call.id,
+            name: call.name,
+            response: result,
+          };
+        }
+
+        const result = executeBrowserToolSync(call, {
+          onMoodChange: this.callbacks.onMoodChange,
+          onActionEvent: this.callbacks.onToolAction,
+          onControlVoice: this.callbacks.onControlVoice,
+          onRememberFact: this.callbacks.onRememberFact,
+          onForgetFact: this.callbacks.onForgetFact,
+          onVibeChange: this.callbacks.onVibeChange,
+          onSetTimer: this.callbacks.onSetTimer,
+          onManageTimer: this.callbacks.onManageTimer,
+          onRecordLink: this.callbacks.onRecordLink,
+          onManageNote: this.callbacks.onManageNote,
+          onManageTask: this.callbacks.onManageTask,
+        });
+
+        return {
+          id: call.id,
+          name: call.name,
+          response: result,
+        };
+      })
+    );
+
+    if (this.state === "thinking") {
+      this.setState("listening");
+    }
 
     if (this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(
@@ -277,6 +375,16 @@ export class LiveSession {
   public notifyTimerAlert(kind: TimerKind, label: string): void {
     if (this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ type: "timer_alert", kind, label }));
+    }
+  }
+
+  public sendUserText(text: string): void {
+    const clean = text.trim();
+    if (!clean) return;
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: "user_text", text: clean }));
+      this.callbacks.onTranscript?.({ role: "user", text: clean });
+      this.callbacks.onTurnComplete?.();
     }
   }
 

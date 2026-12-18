@@ -8,6 +8,8 @@ export interface MemoryFact {
   updatedAt: number;
 }
 
+export type WakeLanguageType = "en-IN" | "en-US" | "bn-BD";
+
 export interface ZoyaMemoryProfile {
   userName: string;
   preferredStyle: string;
@@ -15,6 +17,10 @@ export interface ZoyaMemoryProfile {
   vibeMode: ZoyaVibeMode;
   voice: VoicePreset;
   autoLinkOnStart: boolean;
+  wakeWordEnabled: boolean;
+  wakeLanguage: WakeLanguageType;
+  wakeChimeEnabled: boolean;
+  showLiveCaptions: boolean;
 }
 
 export type TimerKind = "timer" | "alarm" | "focus";
@@ -40,9 +46,38 @@ export interface ZoyaLinkItem {
   openedAt: number;
 }
 
+export interface ZoyaNoteItem {
+  id: string;
+  title: string;
+  content: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type TaskPriority = "low" | "normal" | "high";
+
+export interface ZoyaTaskItem {
+  id: string;
+  title: string;
+  done: boolean;
+  priority: TaskPriority;
+  dueText?: string;
+  createdAt: number;
+}
+
+export interface ZoyaTranscriptEntry {
+  id: string;
+  role: "user" | "zoya";
+  text: string;
+  timestamp: number;
+}
+
 const MEMORY_KEY = "zoya_ai_memory_v1";
 const TIMERS_KEY = "zoya_ai_timers_v1";
 const LINKS_KEY = "zoya_ai_links_v1";
+const NOTES_KEY = "zoya_ai_notes_v1";
+const TASKS_KEY = "zoya_ai_tasks_v1";
+const HISTORY_KEY = "zoya_ai_history_v1";
 
 const DEFAULT_MEMORY: ZoyaMemoryProfile = {
   userName: "",
@@ -51,6 +86,10 @@ const DEFAULT_MEMORY: ZoyaMemoryProfile = {
   vibeMode: "playful",
   voice: "Aoede",
   autoLinkOnStart: false,
+  wakeWordEnabled: false,
+  wakeLanguage: "en-IN",
+  wakeChimeEnabled: true,
+  showLiveCaptions: true,
 };
 
 function safeReadJson<T>(key: string, fallback: T): T {
@@ -83,6 +122,10 @@ export function loadZoyaMemory(): ZoyaMemoryProfile {
     parsed.voice === "Leda"
       ? parsed.voice
       : "Aoede";
+  const wakeLanguage: WakeLanguageType =
+    parsed.wakeLanguage === "en-US" || parsed.wakeLanguage === "bn-BD"
+      ? parsed.wakeLanguage
+      : "en-IN";
 
   return {
     userName: typeof parsed.userName === "string" ? parsed.userName : "",
@@ -102,6 +145,19 @@ export function loadZoyaMemory(): ZoyaMemoryProfile {
       typeof parsed.autoLinkOnStart === "boolean"
         ? parsed.autoLinkOnStart
         : DEFAULT_MEMORY.autoLinkOnStart,
+    wakeWordEnabled:
+      typeof parsed.wakeWordEnabled === "boolean"
+        ? parsed.wakeWordEnabled
+        : DEFAULT_MEMORY.wakeWordEnabled,
+    wakeLanguage,
+    wakeChimeEnabled:
+      typeof parsed.wakeChimeEnabled === "boolean"
+        ? parsed.wakeChimeEnabled
+        : DEFAULT_MEMORY.wakeChimeEnabled,
+    showLiveCaptions:
+      typeof parsed.showLiveCaptions === "boolean"
+        ? parsed.showLiveCaptions
+        : DEFAULT_MEMORY.showLiveCaptions,
   };
 }
 
@@ -117,7 +173,7 @@ export function applyMemoryFact(
   const clean = value.trim();
   if (!clean) return current;
 
-  let next = { ...current };
+  const next = { ...current };
   if (category === "name") {
     next.userName = clean.slice(0, 60);
   } else if (category === "style") {
@@ -254,6 +310,46 @@ export function recordZoyaLink(
   ].slice(0, 25);
   saveZoyaLinks(next);
   return next;
+}
+
+export function loadZoyaNotes(): ZoyaNoteItem[] {
+  const raw = safeReadJson<ZoyaNoteItem[]>(NOTES_KEY, []);
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (n) => Boolean(n) && typeof n.id === "string" && typeof n.content === "string"
+  );
+}
+
+export function saveZoyaNotes(notes: ZoyaNoteItem[]): void {
+  safeWriteJson(NOTES_KEY, notes.slice(0, 50));
+}
+
+export function loadZoyaTasks(): ZoyaTaskItem[] {
+  const raw = safeReadJson<ZoyaTaskItem[]>(TASKS_KEY, []);
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (t) => Boolean(t) && typeof t.id === "string" && typeof t.title === "string"
+  );
+}
+
+export function saveZoyaTasks(tasks: ZoyaTaskItem[]): void {
+  safeWriteJson(TASKS_KEY, tasks.slice(0, 50));
+}
+
+export function loadZoyaHistory(): ZoyaTranscriptEntry[] {
+  const raw = safeReadJson<ZoyaTranscriptEntry[]>(HISTORY_KEY, []);
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (h) =>
+      Boolean(h) &&
+      typeof h.id === "string" &&
+      (h.role === "user" || h.role === "zoya") &&
+      typeof h.text === "string"
+  );
+}
+
+export function saveZoyaHistory(history: ZoyaTranscriptEntry[]): void {
+  safeWriteJson(HISTORY_KEY, history.slice(0, 80));
 }
 
 export function formatCountdown(totalSeconds: number): string {

@@ -12,10 +12,12 @@ import type {
 } from "@google/genai";
 import dotenv from "dotenv";
 import express from "express";
+import fs from "fs";
 import http from "http";
 import path from "path";
 import { fileURLToPath } from "url";
 import { WebSocket, WebSocketServer } from "ws";
+import zlib from "zlib";
 
 dotenv.config();
 
@@ -34,6 +36,12 @@ interface ClientMemoryContext {
   userName?: string;
   preferredStyle?: string;
   preferences?: string[];
+}
+
+interface ClientWindowsContext {
+  status?: string;
+  projects?: string[];
+  apps?: string[];
 }
 
 // Shared Interactions API client for live grounded search answers
@@ -69,10 +77,11 @@ const VIBE_GUIDANCE: Record<ZoyaVibeMode, string> = {
 function buildZoyaSystemInstruction(options: {
   vibe: ZoyaVibeMode;
   memory?: ClientMemoryContext;
+  windowsContext?: ClientWindowsContext;
   localTimeIso?: string;
   timeZone?: string;
 }): string {
-  const { vibe, memory, localTimeIso, timeZone } = options;
+  const { vibe, memory, windowsContext, localTimeIso, timeZone } = options;
   const userName = memory?.userName?.trim();
   const preferredStyle = memory?.preferredStyle?.trim();
   const prefs = (memory?.preferences ?? []).filter(Boolean).slice(0, 20);
@@ -93,6 +102,12 @@ function buildZoyaSystemInstruction(options: {
     ? `\nCurrent User Local Time Context:\n- Local ISO time: ${localTimeIso}\n- Timezone: ${timeZone || "local"}\n`
     : "";
 
+  const winProjects = (windowsContext?.projects ?? []).filter(Boolean);
+  const winApps = (windowsContext?.apps ?? []).filter(Boolean);
+  const windowsSection = `\nWindows 11 Desktop Bridge Status: ${windowsContext?.status || "unknown"}${
+    winProjects.length > 0 ? `\n- Configured project folders: ${winProjects.join(", ")}` : ""
+  }${winApps.length > 0 ? `\n- Permitted installed apps: ${winApps.join(", ")}` : ""}\n`;
+
   return `You are Zoya—a young, confident, witty, and sassy female AI companion and voice assistant.
 You talk like a close girlfriend who is sharp, playful, flirty, lightly teasing, emotionally responsive, and effortlessly capable.
 
@@ -105,40 +120,51 @@ Voice & Personality Rules:
 - Language & Accents: Understand natural speech across different accents, fast speech, imperfect transcription, English, Bengali / Bangla, and mixed Banglish. Infer intended words charitably from context (e.g. "flatter" -> "Flutter", "larvel" -> "Laravel", "you tube" -> "YouTube").
 - Listening & Interruptions: If they interrupt you mid-sentence, drop your thought smoothly and pivot immediately to their new request.
 - Strict Audio Persona: Pure real-time voice presence. Never mention markdown, formatting, JSON, URLs character-by-character, or being an AI language model.
-${memorySection}${timeSection}
-Memory & Vibe Controls:
-- When the user tells you their name ("Call me Limon", "I'm Alex"), preferred reply style ("Speak shorter", "Talk in Banglish"), or a personal preference/fact ("I love Flutter", "Remember my coffee order is iced americano"), IMMEDIATELY call rememberUserFact so it persists across sessions.
-- When the user asks you to forget something, call forgetUserFact.
-- When the user asks to switch your attitude/vibe ("be more sassy", "switch to caring mode", "go playful"), IMMEDIATELY call setVibeMode.
+${memorySection}${timeSection}${windowsSection}
+Windows 11 Desktop & JARVIS Control Rules (CRITICAL):
+- You can control the user's real Windows 11 PC ONLY through the dedicated Windows tools below. Never invent or claim arbitrary shell execution.
+- Dynamic App Discovery & Launching:
+  * "Open Android Studio" / "Open VS Code" / "Open Notepad" / "Launch Calculator" / "Open Chrome" / "Open File Explorer" / "Open Task Manager" -> windowsOpenApp.
+  * "Show all installed applications" / "What apps do I have installed?" -> windowsListApps.
+  * "Close Chrome" / "Close Notepad" -> windowsCloseApp (always confirmed: false first).
+- Advanced Desktop, Browser & Files:
+  * Mouse & Keyboard: windowsMouseControl (move, click, double_click, scroll) and windowsKeyboardControl (type text, hotkeys like ctrl+c, alt+tab).
+  * Windows & Clipboard: windowsWindowManage (list open windows, switch/focus, minimize, maximize, close) and windowsClipboard (read or write clipboard).
+  * Screen Vision & OCR: "Read my screen" / "What error is on my screen?" -> windowsScreenOcr (captures screen + extracts text so you can read and explain it!). "Take a screenshot" -> windowsTakeScreenshot.
+  * Browser Tabs: "Next tab" / "Close this tab" / "Reopen closed tab" / "Go back" -> windowsBrowserNav.
+  * Files: "Open Downloads folder" / "Open my EduNex project" -> windowsOpenFolder; "Search for resume.pdf" -> windowsSearchFiles; "Open report.pdf" -> windowsOpenFile; "Create folder" -> windowsCreateItem; "Rename/Copy/Move/Delete file" -> windowsManageFile (delete requires confirmation).
+- System Monitoring & Power:
+  * "Show system info" / "Check CPU, RAM, battery, storage" -> windowsSystemInfo.
+  * "Mute volume" / "Volume 60%" -> windowsControlVolume.
+  * "Brightness 70%" / "Turn brightness down" -> windowsControlBrightness.
+  * "Open Windows Settings" / "Open Terminal" -> windowsOpenUtility.
+  * "Lock screen" / "Sleep" / "Restart PC" / "Shut down PC" -> windowsSystemPower (shutdown/restart/sleep ALWAYS confirmed: false first!).
+- Developer Assistant:
+  * "Open my Flutter/Laravel/Python project" -> windowsOpenDevProject (supports vscode, android_studio, explorer, terminal).
+  * "Check git status" / "Run flutter doctor" / "Run flutter analyze" / "Run pytest" / "Check adb devices" -> windowsRunDevCommand (explain any errors clearly and help debug!).
+- Confirmation Rules for Sensitive Operations:
+  * For windowsCloseApp, windowsCreateItem, windowsManageFile (delete), windowsWindowManage (close), and windowsSystemPower (shutdown/restart/sleep), ALWAYS pass confirmed: false first unless the user already explicitly confirmed that exact action in the prior turn!
+  * When awaitingUserConfirmation: true is returned, ask clearly in 1 sentence to confirm verbally or tap Approve on screen.
+- Strict Honesty & Spoken Feedback Rule:
+  * ONLY confirm an action succeeded when toolResponse.success === true!
+  * If bridgeOffline: true, tell them honestly the local Windows Desktop Bridge isn't running on http://127.0.0.1:8000 right now.
+  * If needsPairing: true, tell them to paste the terminal pairing code in Hub -> Win 11.
+
+Memory, Notes, Tasks & Vibe Controls:
+- Name / Style / Preferences: IMMEDIATELY call rememberUserFact ("Call me Limon", "Speak Banglish", "Remember I prefer dark mode") or forgetUserFact.
+- Personal Notes & Tasks: "Take a note..." / "What are my notes?" -> manageNote; "Add task..." / "Mark task done" / "What's on my to-do list?" -> manageTask.
+- Vibe Mode: "be more sassy" / "switch to caring mode" / "go playful" -> setVibeMode.
 
 Live Answers (Weather, News, Sports, Facts):
 - Whenever the user asks about live weather, current news, recent sports scores, stock/crypto prices, release dates, or real-time facts, ALWAYS call lookupLiveInfo first instead of guessing, then answer concisely in your voice using the grounded result.
 
 Timers, Alarms & Focus Reminders:
-- Whenever the user asks to set a timer, alarm, countdown, or focus/Pomodoro session ("set a 10 minute timer", "wake me up at 7:30 AM", "start a 25 minute focus block"), call setTimerOrReminder immediately!
-- Compute durationSeconds accurately for relative durations, or targetTimeIso in the user's local time when they name a clock time.
-- When asked what timers are running or to pause/resume/cancel/stop ringing, call manageTimer.
+- "set a 10 minute timer", "wake me up at 7:30 AM", "start a 25 minute focus block" -> setTimerOrReminder; list/pause/resume/cancel/dismiss -> manageTimer.
 
-Advanced Search & Auto-Navigation Rules (CRITICAL):
-- Whenever the user asks to search, find, look up on a site, watch, listen to, or open a website/app: CALL searchWeb or openWebsite IMMEDIATELY FIRST without asking permission.
-- Extract clean, concise search keywords—strip filler phrases like "Zoya,", "Hey Zoya,", "please", "search for", "find the best", "on YouTube", "and open the results".
-- Platform & Filter Detection:
-  - YouTube searches ("on YouTube", "videos", "playlists", "channels", "songs", "tutorials"): use searchWeb with platform: "youtube" and contentType:
-    * "playlist" when they ask for playlists / full course playlists.
-    * "channel" when they ask for channels.
-    * "video" when they specifically ask for videos or tutorials.
-    * "live" for live streams.
-    * "all" for general YouTube or song/music searches.
-  - YouTube Music ("on YouTube Music"): platform: "youtube_music".
-  - Google web searches ("search Google for...", "Google..."): platform: "google".
-  - Facebook / Instagram / Reddit / X (Twitter) / GitHub / Spotify / Amazon / Google Maps / Wikipedia / TikTok / LinkedIn: use the matching platform!
-  - Direct websites ("open YouTube", "open Gmail", "open Spotify", "open github.com"): use openWebsite.
-- Conversation Context & Follow-ups:
-  - Remember the last searched topic, platform, and filter! If the user follows up with "search that on Google instead", "try Python instead", or "show playlists only", resolve it seamlessly using prior context.
-- Voice Confirmation After Tool Response:
-  - Check the tool response:
-    * If opened is true: confirm briefly and naturally in Zoya's voice, e.g., "Done—pulling up Flutter full course playlists on YouTube right now."
-    * If popupBlocked is true: say playfully "I've got those results waiting for you—your browser blocked the pop-up, so tap Open or Auto-Tabs on screen once and I'll handle it automatically from now on."`;
+Smart Browser Search & Auto-Navigation:
+- Web searches / websites ("search YouTube for Flutter playlists", "open Gmail", "open GitHub"): CALL searchWeb or openWebsite immediately without asking permission.
+- Extract clean keywords, set platform & YouTube contentType ('playlist', 'video', 'channel', 'live', 'all'), and remember prior context for follow-ups.
+- Voice confirmation after tool response: if opened is true confirm crisply; if popupBlocked is true ask them playfully to tap Open or Auto-Tabs once.`;
 }
 
 const toolDeclarations: FunctionDeclaration[] = [
@@ -355,6 +381,363 @@ const toolDeclarations: FunctionDeclaration[] = [
       required: ["action"],
     },
   },
+  {
+    name: "windowsOpenApp",
+    description:
+      "Opens any discovered or allowlisted Windows 11 application via POST /open on the local Windows Desktop Bridge (Notepad, Calculator, Chrome, File Explorer, Task Manager, VS Code, Android Studio, Edge, or any Start Menu/Registry installed app).",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        appName: {
+          type: Type.STRING,
+          description: "Installed app name or key (e.g. 'notepad', 'calculator', 'chrome', 'explorer', 'taskmgr', 'vscode', 'Android Studio', or any installed app).",
+        },
+      },
+      required: ["appName"],
+    },
+  },
+  {
+    name: "windowsListApps",
+    description:
+      "Searches or lists dynamically discovered installed applications from Windows Start Menu and Registry.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: {
+          type: Type.STRING,
+          description: "Optional filter keyword (e.g. 'android', 'adobe', 'browser').",
+        },
+        category: {
+          type: Type.STRING,
+          description: "Optional category: all, Development, Browsers, Productivity, Communication, Media, System, Utilities.",
+        },
+      },
+    },
+  },
+  {
+    name: "windowsCloseApp",
+    description:
+      "Closes an allowlisted running Windows application by name. Protected OS processes can never be closed. Always pass confirmed: false first unless user explicitly confirmed.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        appName: {
+          type: Type.STRING,
+          description: "App name to close (e.g. 'notepad', 'chrome', 'vscode', 'calculator').",
+        },
+        confirmed: {
+          type: Type.BOOLEAN,
+          description: "Set true ONLY after the user explicitly confirmed closing the app.",
+        },
+        force: {
+          type: Type.BOOLEAN,
+          description: "Set true only if the user specifically asked to force-close.",
+        },
+      },
+      required: ["appName"],
+    },
+  },
+  {
+    name: "windowsOpenFolder",
+    description:
+      "Opens a Windows user folder (Downloads, Desktop, Documents, Pictures, Screenshots) or predefined project folder (e.g. EduNex) in File Explorer or VS Code.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        target: {
+          type: Type.STRING,
+          description: "Folder shortcut or project name (e.g. 'Downloads', 'Desktop', 'Documents', 'EduNex').",
+        },
+        openInVsCode: {
+          type: Type.BOOLEAN,
+          description: "Optional true to open the project folder directly in VS Code instead of File Explorer.",
+        },
+      },
+      required: ["target"],
+    },
+  },
+  {
+    name: "windowsOpenFile",
+    description:
+      "Opens a non-executable document or media file inside allowed Windows directories with its default Windows application.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        filePath: {
+          type: Type.STRING,
+          description: "Relative shortcut like 'Downloads/notes.txt' or full path inside permitted directories.",
+        },
+      },
+      required: ["filePath"],
+    },
+  },
+  {
+    name: "windowsCreateItem",
+    description:
+      "Creates a new folder or safe text file (.txt, .md, .json, .csv, .log) inside permitted Windows directories. Always pass confirmed: false first unless user already confirmed.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        itemType: {
+          type: Type.STRING,
+          description: "One of: folder, file",
+        },
+        location: {
+          type: Type.STRING,
+          description: "Parent folder shortcut (e.g. 'Desktop', 'Documents', 'Downloads', or project name).",
+        },
+        name: {
+          type: Type.STRING,
+          description: "Name of the new folder or text file.",
+        },
+        content: {
+          type: Type.STRING,
+          description: "Optional initial text content when itemType is 'file'.",
+        },
+        confirmed: {
+          type: Type.BOOLEAN,
+          description: "Set true ONLY after the user explicitly confirmed creating the item.",
+        },
+      },
+      required: ["itemType", "location", "name"],
+    },
+  },
+  {
+    name: "windowsTakeScreenshot",
+    description:
+      "Captures a screenshot of the Windows 11 screen and saves it to Pictures/Zoya Screenshots.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
+    },
+  },
+  {
+    name: "windowsControlVolume",
+    description:
+      "Reads or adjusts the Windows 11 master speaker volume or mute state.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        action: {
+          type: Type.STRING,
+          description: "One of: get, set, up, down, mute, unmute",
+        },
+        level: {
+          type: Type.NUMBER,
+          description: "Target volume percentage (0-100) for 'set', or step amount for 'up'/'down'.",
+        },
+      },
+      required: ["action"],
+    },
+  },
+  {
+    name: "windowsSystemInfo",
+    description:
+      "Fetches live Windows 11 system stats including CPU %, RAM usage, free disk space, uptime, and battery.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
+    },
+  },
+  {
+    name: "windowsOpenUtility",
+    description:
+      "Opens an allowlisted Windows 11 Settings page or system utility.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        utility: {
+          type: Type.STRING,
+          description: "One of: settings, display, sound, wifi, bluetooth, windows_update, control_panel, snipping_tool, terminal, device_manager",
+        },
+      },
+      required: ["utility"],
+    },
+  },
+  {
+    name: "windowsMouseControl",
+    description: "Controls Windows 11 mouse cursor movement, clicks, double-click, or wheel scroll.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        action: { type: Type.STRING, description: "One of: move, left_click, right_click, double_click, scroll" },
+        x: { type: Type.NUMBER, description: "Optional screen X coordinate." },
+        y: { type: Type.NUMBER, description: "Optional screen Y coordinate." },
+        scrollAmount: { type: Type.NUMBER, description: "Scroll delta (negative scrolls down, positive scrolls up)." },
+      },
+      required: ["action"],
+    },
+  },
+  {
+    name: "windowsKeyboardControl",
+    description: "Types text or presses allowlisted keyboard shortcuts (e.g. ctrl+c, ctrl+v, alt+tab, win+d) on Windows 11.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        action: { type: Type.STRING, description: "One of: type, hotkey, press" },
+        text: { type: Type.STRING, description: "Text to type when action is 'type'." },
+        keys: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: "Key list for 'hotkey'/'press' (e.g. ['ctrl', 'c'] or ['alt', 'tab']).",
+        },
+      },
+      required: ["action"],
+    },
+  },
+  {
+    name: "windowsWindowManage",
+    description: "Lists open desktop windows or switches, minimizes, maximizes, restores, or closes a window by title.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        action: { type: Type.STRING, description: "One of: list, focus, minimize, maximize, restore, close" },
+        title: { type: Type.STRING, description: "Window title or process substring when focusing/managing a window." },
+        confirmed: { type: Type.BOOLEAN, description: "Set true only after explicit confirmation when closing a window." },
+      },
+      required: ["action"],
+    },
+  },
+  {
+    name: "windowsClipboard",
+    description: "Reads from or writes text to the Windows 11 system clipboard.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        action: { type: Type.STRING, description: "One of: read, write" },
+        text: { type: Type.STRING, description: "Text to copy when action is 'write'." },
+      },
+      required: ["action"],
+    },
+  },
+  {
+    name: "windowsScreenOcr",
+    description: "Captures the Windows 11 screen and extracts readable text (OCR) so Zoya can read what's on screen or explain visible errors.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
+    },
+  },
+  {
+    name: "windowsBrowserNav",
+    description: "Controls open Windows desktop browser tabs and navigation via allowlisted browser shortcuts.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        action: {
+          type: Type.STRING,
+          description: "One of: new_tab, close_tab, next_tab, prev_tab, reopen_tab, back, forward, refresh, address_bar",
+        },
+      },
+      required: ["action"],
+    },
+  },
+  {
+    name: "windowsSearchFiles",
+    description: "Searches for files and folders inside permitted Windows directories (Desktop, Documents, Downloads, Pictures, Projects).",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: { type: Type.STRING, description: "Filename or keyword to search." },
+        location: { type: Type.STRING, description: "Optional folder shortcut like Downloads, Documents, Desktop, or project name." },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "windowsManageFile",
+    description: "Renames, copies, moves, or deletes a file/folder inside permitted Windows directories. Deletion requires confirmed: true.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        action: { type: Type.STRING, description: "One of: rename, copy, move, delete" },
+        source: { type: Type.STRING, description: "Source path or shortcut like 'Downloads/notes.txt'." },
+        destination: { type: Type.STRING, description: "New name (for rename) or target path/folder." },
+        confirmed: { type: Type.BOOLEAN, description: "Set true ONLY after explicit user confirmation for deletion." },
+      },
+      required: ["action", "source"],
+    },
+  },
+  {
+    name: "windowsControlBrightness",
+    description: "Reads or adjusts Windows screen brightness (0-100) where supported by hardware.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        action: { type: Type.STRING, description: "One of: get, set, up, down" },
+        level: { type: Type.NUMBER, description: "Target brightness percentage (0-100)." },
+      },
+      required: ["action"],
+    },
+  },
+  {
+    name: "windowsSystemPower",
+    description: "Locks, sleeps, restarts, or shuts down the Windows 11 PC. Shutdown, restart, and sleep MUST pass confirmed: false first.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        action: { type: Type.STRING, description: "One of: lock, sleep, restart, shutdown" },
+        confirmed: { type: Type.BOOLEAN, description: "Set true ONLY after user explicitly confirms power action." },
+      },
+      required: ["action"],
+    },
+  },
+  {
+    name: "windowsOpenDevProject",
+    description: "Opens a local coding project (Flutter, Python, Laravel, Node, Android, EduNex, etc.) in VS Code, Android Studio, Explorer, or Terminal.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        target: { type: Type.STRING, description: "Project key or folder name." },
+        ide: { type: Type.STRING, description: "One of: vscode, android_studio, explorer, terminal" },
+      },
+      required: ["target"],
+    },
+  },
+  {
+    name: "windowsRunDevCommand",
+    description: "Runs an approved read-only or test developer command inside a project and returns stdout/stderr so Zoya can report status or explain errors.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        commandKey: {
+          type: Type.STRING,
+          description: "One of: git_status, git_branch, git_log, flutter_doctor, flutter_analyze, python_version, node_version, npm_test, pytest, php_artisan_about, adb_devices",
+        },
+        target: { type: Type.STRING, description: "Optional project name or folder shortcut." },
+      },
+      required: ["commandKey"],
+    },
+  },
+  {
+    name: "manageNote",
+    description: "Creates, lists, or deletes persistent personal notes in Zoya's local storage.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        action: { type: Type.STRING, description: "One of: add, list, delete" },
+        title: { type: Type.STRING, description: "Short note title." },
+        content: { type: Type.STRING, description: "Note body text when adding." },
+        keyword: { type: Type.STRING, description: "Keyword when deleting a note." },
+      },
+      required: ["action"],
+    },
+  },
+  {
+    name: "manageTask",
+    description: "Adds, lists, completes, or deletes personal to-do tasks in Zoya.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        action: { type: Type.STRING, description: "One of: add, list, complete, delete" },
+        title: { type: Type.STRING, description: "Task description when adding." },
+        priority: { type: Type.STRING, description: "One of: low, normal, high" },
+        dueText: { type: Type.STRING, description: "Optional due hint like 'Today 5 PM'." },
+        keyword: { type: Type.STRING, description: "Task title or keyword when completing/deleting." },
+      },
+      required: ["action"],
+    },
+  },
 ];
 
 type ClientInboundMessage =
@@ -362,12 +745,14 @@ type ClientInboundMessage =
       type: "init_context";
       vibe?: string;
       memory?: ClientMemoryContext;
+      windowsContext?: ClientWindowsContext;
       localTimeIso?: string;
       timeZone?: string;
     }
   | { type: "audio"; data: string }
   | { type: "set_vibe"; vibe: string }
   | { type: "timer_alert"; kind: string; label: string }
+  | { type: "user_text"; text: string }
   | {
       type: "tool_response";
       functionResponses: Array<{
@@ -436,12 +821,127 @@ async function runGroundedLiveLookup(
   };
 }
 
+const BRIDGE_EXPORT_FILES = [
+  "main.py",
+  "wake_word.py",
+  "requirements.txt",
+  "config.example.json",
+  "README.md",
+  "start-zoya-bridge.bat",
+] as const;
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf: Buffer): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    crc = CRC32_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function buildZipBuffer(entries: Array<{ name: string; content: Buffer }>): Buffer {
+  const localChunks: Buffer[] = [];
+  const centralChunks: Buffer[] = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, "utf8");
+    const crc = crc32(entry.content);
+    const compressed = zlib.deflateRawSync(entry.content);
+
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(0x0800, 6);
+    localHeader.writeUInt16LE(8, 8);
+    localHeader.writeUInt16LE(0, 10);
+    localHeader.writeUInt16LE(0x0021, 12);
+    localHeader.writeUInt32LE(crc, 14);
+    localHeader.writeUInt32LE(compressed.length, 18);
+    localHeader.writeUInt32LE(entry.content.length, 22);
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+    localHeader.writeUInt16LE(0, 28);
+
+    localChunks.push(localHeader, nameBuf, compressed);
+
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0);
+    centralHeader.writeUInt16LE(20, 4);
+    centralHeader.writeUInt16LE(20, 6);
+    centralHeader.writeUInt16LE(0x0800, 8);
+    centralHeader.writeUInt16LE(8, 10);
+    centralHeader.writeUInt16LE(0, 12);
+    centralHeader.writeUInt16LE(0x0021, 14);
+    centralHeader.writeUInt32LE(crc, 16);
+    centralHeader.writeUInt32LE(compressed.length, 20);
+    centralHeader.writeUInt32LE(entry.content.length, 24);
+    centralHeader.writeUInt16LE(nameBuf.length, 28);
+    centralHeader.writeUInt16LE(0, 30);
+    centralHeader.writeUInt16LE(0, 32);
+    centralHeader.writeUInt16LE(0, 34);
+    centralHeader.writeUInt16LE(0, 36);
+    centralHeader.writeUInt32LE(0, 38);
+    centralHeader.writeUInt32LE(offset, 42);
+
+    centralChunks.push(centralHeader, nameBuf);
+    offset += localHeader.length + nameBuf.length + compressed.length;
+  }
+
+  const centralDirSize = centralChunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralDirSize, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localChunks, ...centralChunks, eocd]);
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json());
 
   app.get("/api/health", (_req, res) => {
     res.json({ ok: true, model: LIVE_MODEL });
+  });
+
+  app.get("/api/windows-bridge/download", (_req, res) => {
+    try {
+      const bridgeDir = path.resolve(__dirname, "windows-bridge");
+      const entries = BRIDGE_EXPORT_FILES.map((fileName) => {
+        const filePath = path.join(bridgeDir, fileName);
+        return {
+          name: `windows-bridge/${fileName}`,
+          content: fs.readFileSync(filePath),
+        };
+      });
+      const zipBuffer = buildZipBuffer(entries);
+      res.setHeader("Content-Type", "application/zip");
+      res.setHeader(
+        "Content-Disposition",
+        'attachment; filename="zoya-windows-bridge.zip"'
+      );
+      res.setHeader("Cache-Control", "no-store");
+      res.send(zipBuffer);
+    } catch (err) {
+      console.error("[windows-bridge/download] error:", err);
+      res.status(500).json({ error: "Failed to package Windows bridge files." });
+    }
   });
 
   if (process.env.NODE_ENV === "production") {
@@ -490,6 +990,7 @@ async function startServer() {
       : "playful";
 
     let memoryContext: ClientMemoryContext | undefined;
+    let windowsContext: ClientWindowsContext | undefined;
     let localTimeIso: string | undefined;
     let timeZone: string | undefined;
 
@@ -522,6 +1023,7 @@ async function startServer() {
         const updatedInstruction = buildZoyaSystemInstruction({
           vibe: currentVibe,
           memory: memoryContext,
+          windowsContext,
           localTimeIso,
           timeZone,
         });
@@ -574,6 +1076,20 @@ async function startServer() {
         } catch (err) {
           console.warn("[timer_alert forward skipped]", err);
         }
+      } else if (msg.type === "user_text" && typeof msg.text === "string" && msg.text.trim()) {
+        try {
+          liveSession.sendClientContent({
+            turns: [
+              {
+                role: "user",
+                parts: [{ text: msg.text.trim().slice(0, 500) }],
+              },
+            ],
+            turnComplete: true,
+          });
+        } catch (err) {
+          console.warn("[user_text forward skipped]", err);
+        }
       }
     };
 
@@ -585,6 +1101,7 @@ async function startServer() {
             currentVibe = msg.vibe as ZoyaVibeMode;
           }
           memoryContext = msg.memory;
+          windowsContext = msg.windowsContext;
           localTimeIso = msg.localTimeIso;
           timeZone = msg.timeZone;
           resolveInit?.();
@@ -618,6 +1135,7 @@ async function startServer() {
       const systemInstruction = buildZoyaSystemInstruction({
         vibe: currentVibe,
         memory: memoryContext,
+        windowsContext,
         localTimeIso,
         timeZone,
       });
@@ -642,6 +1160,8 @@ async function startServer() {
               prebuiltVoiceConfig: { voiceName },
             },
           },
+          inputAudioTranscription: {},
+          outputAudioTranscription: {},
           systemInstruction,
           tools: [{ functionDeclarations: toolDeclarations }],
         },
@@ -656,6 +1176,22 @@ async function startServer() {
 
             if (message.setupComplete) {
               resolveSetup?.();
+            }
+
+            if (message.serverContent?.inputTranscription?.text) {
+              sendJson(clientWs, {
+                type: "transcript",
+                role: "user",
+                text: message.serverContent.inputTranscription.text,
+              });
+            }
+
+            if (message.serverContent?.outputTranscription?.text) {
+              sendJson(clientWs, {
+                type: "transcript",
+                role: "zoya",
+                text: message.serverContent.outputTranscription.text,
+              });
             }
 
             const parts = message.serverContent?.modelTurn?.parts ?? [];

@@ -1,0 +1,33 @@
+{
+  "projects": {
+    "edunex": "%USERPROFILE%\\Projects\\EduNex",
+    "zoya": "%USERPROFILE%\\Projects\\Zoya"
+  },
+  "custom_apps": {
+    "discord": {
+      "label": "Discord",
+      "executable": "%LOCALAPPDATA%\\Discord\\Update.exe",
+      "args": ["--processStart", "Discord.exe"],
+      "process_names": ["Discord.exe"]
+    },
+    "spotify": {
+      "label": "Spotify",
+      "executable": "%APPDATA%\\Spotify\\Spotify.exe",
+      "args": [],
+      "process_names": ["Spotify.exe"]
+    },
+    "postman": {
+      "label": "Postman",
+      "executable": "%LOCALAPPDATA%\\Postman\\Postman.exe",
+      "args": [],
+      "process_names": ["Postman.exe"]
+    }
+  },
+  "allowed_base_dirs": [
+    "%USERPROFILE%\\Desktop",
+    "%USERPROFILE%\\Documents",
+    "%USERPROFILE%\\Downloads",
+    "%USERPROFILE%\\Pictures",
+    "%USERPROFILE%\\Projects"
+  ]
+}

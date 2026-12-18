@@ -1,19 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
+  AlertTriangle,
   Bell,
   Brain,
   Check,
+  CheckSquare,
   Clock,
   ExternalLink,
   Globe,
   Link2,
+  Mic,
   MicOff,
+  Monitor,
   SlidersHorizontal,
   Sparkles,
   X,
 } from "lucide-react";
-import { playTimerChime } from "./audio/AudioStreamer";
+import { playTimerChime, playWakeChime } from "./audio/AudioStreamer";
+import {
+  BrowserWakeWordListener,
+  WakeWordStatus,
+} from "./audio/WakeWordListener";
 import { AudioVisualizer, VisualVoiceState } from "./components/AudioVisualizer";
 import { Avatar } from "./components/Avatar";
 import { VoiceControls } from "./components/VoiceControls";
@@ -26,18 +34,29 @@ import {
 import {
   applyMemoryFact,
   formatCountdown,
+  loadZoyaHistory,
   loadZoyaLinks,
   loadZoyaMemory,
+  loadZoyaNotes,
+  loadZoyaTasks,
   loadZoyaTimers,
   recordZoyaLink,
   removeMemoryFact,
+  saveZoyaHistory,
   saveZoyaLinks,
   saveZoyaMemory,
+  saveZoyaNotes,
+  saveZoyaTasks,
   saveZoyaTimers,
+  TaskPriority,
   TimerKind,
+  WakeLanguageType,
   ZoyaLinkItem,
   ZoyaMemoryProfile,
+  ZoyaNoteItem,
+  ZoyaTaskItem,
   ZoyaTimerItem,
+  ZoyaTranscriptEntry,
   ZoyaVibeMode,
 } from "./storage/zoyaStore";
 import {
@@ -47,6 +66,31 @@ import {
   ToolActionEvent,
   VisualMood,
 } from "./tools/browserTools";
+import {
+  checkWindowsBridgeHealth,
+  confirmPendingWindowsAction,
+  controlWakeWord,
+  DevToolsSnapshot,
+  DiscoveredWindowsApp,
+  executeWindowsBridgeDirect,
+  fetchDevTools,
+  fetchDiscoveredApps,
+  fetchWakeWordStatus,
+  fetchWindowsCatalog,
+  fetchWindowsLogs,
+  fetchWindowsSystemInfo,
+  getWindowsBridgeConfig,
+  openAllowedWindowsApp,
+  PendingWindowsConfirmation,
+  refreshDiscoveredApps,
+  setWindowsBridgeConfig,
+  WindowsAuditLogItem,
+  WindowsBridgeStatus,
+  WindowsCatalog,
+  WindowsExecutionStatus,
+  WindowsSystemInfo,
+  WindowsWakeWordState,
+} from "./tools/windowsBridge";
 
 const VIBE_OPTIONS: Array<{ id: ZoyaVibeMode; label: string }> = [
   { id: "playful", label: "Playful" },
@@ -87,6 +131,18 @@ export default function App() {
   const [memory, setMemory] = useState<ZoyaMemoryProfile>(() => loadZoyaMemory());
   const [timers, setTimers] = useState<ZoyaTimerItem[]>(() => loadZoyaTimers());
   const [links, setLinks] = useState<ZoyaLinkItem[]>(() => loadZoyaLinks());
+  const [notes, setNotes] = useState<ZoyaNoteItem[]>(() => loadZoyaNotes());
+  const [tasks, setTasks] = useState<ZoyaTaskItem[]>(() => loadZoyaTasks());
+  const [history, setHistory] = useState<ZoyaTranscriptEntry[]>(() =>
+    loadZoyaHistory()
+  );
+  const [liveCaption, setLiveCaption] = useState<{
+    role: "user" | "zoya";
+    text: string;
+  } | null>(null);
+  const [browserWakeStatus, setBrowserWakeStatus] =
+    useState<WakeWordStatus>("disabled");
+  const [wakeHeardText, setWakeHeardText] = useState<string>("");
   const [mood, setMood] = useState<VisualMood>("violet");
   const [isMuted, setIsMuted] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
@@ -96,13 +152,48 @@ export default function App() {
   );
   const [autoTabLinked, setAutoTabLinked] = useState(() => hasLinkedAutoTab());
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [drawerTab, setDrawerTab] = useState<DrawerTab>("links");
+  const [drawerTab, setDrawerTab] = useState<DrawerTab>("windows");
+
+  // Windows 11 Desktop Bridge state
+  const [windowsStatus, setWindowsStatus] =
+    useState<WindowsBridgeStatus>("offline");
+  const [windowsPort, setWindowsPort] = useState(
+    () => getWindowsBridgeConfig().port
+  );
+  const [windowsToken, setWindowsToken] = useState("");
+  const [windowsCatalog, setWindowsCatalog] = useState<WindowsCatalog | null>(
+    null
+  );
+  const [windowsSystemInfo, setWindowsSystemInfo] =
+    useState<WindowsSystemInfo | null>(null);
+  const [windowsExecStatus, setWindowsExecStatus] =
+    useState<WindowsExecutionStatus | null>(null);
+  const [pendingWinConfirm, setPendingWinConfirm] =
+    useState<PendingWindowsConfirmation | null>(null);
+  const [discoveredApps, setDiscoveredApps] = useState<DiscoveredWindowsApp[]>(
+    []
+  );
+  const [appCategories, setAppCategories] = useState<string[]>([]);
+  const [devTools, setDevTools] = useState<DevToolsSnapshot | null>(null);
+  const [windowsLogs, setWindowsLogs] = useState<WindowsAuditLogItem[]>([]);
+  const [winWakeState, setWinWakeState] = useState<WindowsWakeWordState | null>(
+    null
+  );
 
   const sessionRef = useRef<LiveSession | null>(null);
+  const wakeListenerRef = useRef<BrowserWakeWordListener | null>(null);
+  const lastWinWakeIdRef = useRef<number>(0);
+  const liveCaptionRef = useRef<{ role: "user" | "zoya"; text: string } | null>(
+    null
+  );
   const actionTimerRef = useRef<number | null>(null);
   const memoryRef = useRef<ZoyaMemoryProfile>(memory);
   const timersRef = useRef<ZoyaTimerItem[]>(timers);
+  const notesRef = useRef<ZoyaNoteItem[]>(notes);
+  const tasksRef = useRef<ZoyaTaskItem[]>(tasks);
   const sessionStateRef = useRef<SessionState>(sessionState);
+  const windowsStatusRef = useRef<WindowsBridgeStatus>(windowsStatus);
+  const windowsCatalogRef = useRef<WindowsCatalog | null>(windowsCatalog);
 
   useEffect(() => {
     memoryRef.current = memory;
@@ -115,8 +206,30 @@ export default function App() {
   }, [timers]);
 
   useEffect(() => {
+    notesRef.current = notes;
+    saveZoyaNotes(notes);
+  }, [notes]);
+
+  useEffect(() => {
+    tasksRef.current = tasks;
+    saveZoyaTasks(tasks);
+  }, [tasks]);
+
+  useEffect(() => {
+    saveZoyaHistory(history);
+  }, [history]);
+
+  useEffect(() => {
     sessionStateRef.current = sessionState;
   }, [sessionState]);
+
+  useEffect(() => {
+    windowsStatusRef.current = windowsStatus;
+  }, [windowsStatus]);
+
+  useEffect(() => {
+    windowsCatalogRef.current = windowsCatalog;
+  }, [windowsCatalog]);
 
   const showActionBanner = useCallback((event: ToolActionEvent) => {
     setLatestAction(event);
@@ -126,8 +239,46 @@ export default function App() {
     }
     actionTimerRef.current = window.setTimeout(() => {
       setLatestAction(null);
-    }, event.popupBlocked ? 14000 : 6000);
+    }, event.popupBlocked || event.isError ? 11000 : 6000);
   }, []);
+
+  const refreshWindowsBridge = useCallback(async () => {
+    const res = await checkWindowsBridgeHealth();
+    setWindowsStatus(res.status);
+    if (res.status === "connected") {
+      const [cat, info, disc, dev, logs, wake] = await Promise.all([
+        fetchWindowsCatalog(),
+        fetchWindowsSystemInfo(),
+        fetchDiscoveredApps(),
+        fetchDevTools(),
+        fetchWindowsLogs(30),
+        fetchWakeWordStatus(lastWinWakeIdRef.current),
+      ]);
+      if (cat) setWindowsCatalog(cat);
+      if (info) setWindowsSystemInfo(info);
+      if (disc) {
+        setDiscoveredApps(disc.apps);
+        setAppCategories(disc.categories);
+      }
+      if (dev) setDevTools(dev);
+      setWindowsLogs(logs);
+      if (wake) {
+        setWinWakeState(wake);
+        if (wake.latest_event_id > lastWinWakeIdRef.current) {
+          lastWinWakeIdRef.current = wake.latest_event_id;
+        }
+      }
+    }
+    return res;
+  }, []);
+
+  useEffect(() => {
+    void refreshWindowsBridge();
+    const interval = window.setInterval(() => {
+      void refreshWindowsBridge();
+    }, 9000);
+    return () => window.clearInterval(interval);
+  }, [refreshWindowsBridge]);
 
   const createTimer = useCallback(
     (params: {
@@ -291,6 +442,131 @@ export default function App() {
           timestamp: Date.now(),
         });
       },
+      onTranscript: ({ role, text }) => {
+        const clean = text.trim();
+        if (!clean) return;
+        const prev = liveCaptionRef.current;
+        if (prev && prev.role === role) {
+          const next = { role, text: `${prev.text} ${clean}`.trim() };
+          liveCaptionRef.current = next;
+          setLiveCaption(next);
+        } else {
+          if (prev && prev.text.trim()) {
+            setHistory((h) => [
+              {
+                id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                role: prev.role,
+                text: prev.text,
+                timestamp: Date.now(),
+              },
+              ...h,
+            ].slice(0, 80));
+          }
+          const next = { role, text: clean };
+          liveCaptionRef.current = next;
+          setLiveCaption(next);
+        }
+      },
+      onTurnComplete: () => {
+        const prev = liveCaptionRef.current;
+        if (prev && prev.text.trim()) {
+          setHistory((h) => [
+            {
+              id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              role: prev.role,
+              text: prev.text,
+              timestamp: Date.now(),
+            },
+            ...h,
+          ].slice(0, 80));
+          liveCaptionRef.current = null;
+        }
+      },
+      onManageNote: ({ action, title, content, keyword }) => {
+        const current = notesRef.current;
+        if (action === "list") {
+          return {
+            success: true,
+            notes: current.slice(0, 15).map((n) => ({
+              id: n.id,
+              title: n.title,
+              content: n.content,
+            })),
+          };
+        }
+        if (action === "delete") {
+          const needle = (keyword || title || "").toLowerCase().trim();
+          const remaining = needle
+            ? current.filter(
+                (n) =>
+                  !n.title.toLowerCase().includes(needle) &&
+                  !n.content.toLowerCase().includes(needle)
+              )
+            : current.slice(1);
+          const removed = current.length - remaining.length;
+          setNotes(remaining);
+          return { success: removed > 0, removed };
+        }
+        const text = (content || title || "").trim();
+        if (!text) return { success: false, error: "Note content cannot be empty." };
+        const now = Date.now();
+        const item: ZoyaNoteItem = {
+          id: `note_${now}_${Math.random().toString(36).slice(2, 6)}`,
+          title: (title || "Voice Note").trim(),
+          content: text,
+          createdAt: now,
+          updatedAt: now,
+        };
+        setNotes((prev) => [item, ...prev].slice(0, 50));
+        return { success: true, note: item };
+      },
+      onManageTask: ({ action, title, priority, dueText, keyword }) => {
+        const current = tasksRef.current;
+        if (action === "list") {
+          return {
+            success: true,
+            tasks: current.slice(0, 20),
+          };
+        }
+        const needle = (keyword || title || "").toLowerCase().trim();
+        if (action === "complete") {
+          let updatedCount = 0;
+          setTasks(
+            current.map((t) => {
+              if (!needle || t.title.toLowerCase().includes(needle)) {
+                updatedCount++;
+                return { ...t, done: true };
+              }
+              return t;
+            })
+          );
+          return { success: updatedCount > 0, completed: updatedCount };
+        }
+        if (action === "delete") {
+          const next = needle
+            ? current.filter((t) => !t.title.toLowerCase().includes(needle))
+            : current.slice(1);
+          const removed = current.length - next.length;
+          setTasks(next);
+          return { success: removed > 0, removed };
+        }
+        const taskTitle = (title || "").trim();
+        if (!taskTitle) return { success: false, error: "Task title is required." };
+        const item: ZoyaTaskItem = {
+          id: `task_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          title: taskTitle,
+          done: false,
+          priority: priority || "normal",
+          dueText,
+          createdAt: Date.now(),
+        };
+        setTasks((prev) => [item, ...prev].slice(0, 50));
+        return { success: true, task: item };
+      },
+      onWindowsStatusChange: (st) => setWindowsStatus(st),
+      onWindowsExecutionStatus: (exec) => setWindowsExecStatus(exec),
+      onWindowsConfirmation: (pending) => setPendingWinConfirm(pending),
+      onWindowsSystemInfo: (info) => setWindowsSystemInfo(info),
     });
 
     sessionRef.current = session;
@@ -303,9 +579,157 @@ export default function App() {
     };
   }, [createTimer, manageTimersFromTool, showActionBanner]);
 
+  const handleWakeTrigger = useCallback(
+    (phrase: string, trailingCommand?: string) => {
+      if (sessionStateRef.current !== "disconnected") return;
+      if (memoryRef.current.wakeChimeEnabled) {
+        playWakeChime();
+      }
+      const cleanCmd = trailingCommand?.trim();
+      showActionBanner({
+        id: `wake_${Date.now()}`,
+        name: "windowsAction",
+        label: cleanCmd
+          ? `"${phrase}" → ${cleanCmd}`
+          : `Wake word detected: "${phrase}"`,
+        detail: cleanCmd
+          ? "Executing command now…"
+          : "Activating Zoya voice session…",
+        autoOpened: true,
+        timestamp: Date.now(),
+      });
+      void sessionRef.current?.connect(
+        memoryRef.current.voice,
+        memoryRef.current.vibeMode,
+        memoryRef.current,
+        {
+          status: windowsStatusRef.current,
+          catalog: windowsCatalogRef.current,
+        },
+        cleanCmd
+      );
+    },
+    [showActionBanner]
+  );
+
+  // Browser standby wake-word listener ("Hey Zoya" / "Hello Zoya" / Bengali)
+  useEffect(() => {
+    const listener = new BrowserWakeWordListener({
+      language: memoryRef.current.wakeLanguage,
+      onWakeDetected: handleWakeTrigger,
+      onInterimHeard: (text) => {
+        setWakeHeardText(text);
+      },
+      onStatusChange: (status, err) => {
+        setBrowserWakeStatus(status);
+        if (
+          err &&
+          (status === "permission_denied" ||
+            status === "unsupported" ||
+            status === "error")
+        ) {
+          setErrorMessage(err);
+          if (status === "permission_denied" || status === "unsupported") {
+            setMemory((prev) => ({ ...prev, wakeWordEnabled: false }));
+          }
+        }
+      },
+    });
+    wakeListenerRef.current = listener;
+    return () => {
+      listener.stop();
+    };
+  }, [handleWakeTrigger]);
+
+  useEffect(() => {
+    wakeListenerRef.current?.setLanguage(memory.wakeLanguage);
+  }, [memory.wakeLanguage]);
+
+  useEffect(() => {
+    const listener = wakeListenerRef.current;
+    if (!listener) return;
+    if (memory.wakeWordEnabled && sessionState === "disconnected") {
+      listener.start();
+    } else {
+      listener.stop();
+    }
+  }, [memory.wakeWordEnabled, sessionState]);
+
+  // Global keyboard shortcut: Alt + Z (or Ctrl + Shift + Z) to wake or toggle Zoya immediately
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      const target = ev.target as HTMLElement | null;
+      const inInput =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+      if (inInput) return;
+
+      const isAltZ = ev.altKey && !ev.ctrlKey && !ev.metaKey && ev.code === "KeyZ";
+      const isCtrlShiftZ = (ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.code === "KeyZ";
+      if (!isAltZ && !isCtrlShiftZ) return;
+
+      ev.preventDefault();
+      if (sessionStateRef.current === "disconnected") {
+        handleWakeTrigger("Alt+Z Shortcut");
+      } else if (sessionStateRef.current === "speaking") {
+        sessionRef.current?.interruptSpeaking();
+      } else {
+        void sessionRef.current?.disconnect();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleWakeTrigger]);
+
+  useEffect(() => {
+    if (!wakeHeardText) return;
+    const t = window.setTimeout(() => setWakeHeardText(""), 3500);
+    return () => window.clearTimeout(t);
+  }, [wakeHeardText]);
+
+  const handleToggleWakeWord = useCallback(() => {
+    const nextEnabled = !memoryRef.current.wakeWordEnabled;
+    setErrorMessage(null);
+    setMemory((prev) => ({
+      ...prev,
+      wakeWordEnabled: nextEnabled,
+    }));
+    // Start/stop synchronously inside the user click gesture for reliable Chrome/Edge mic activation.
+    if (nextEnabled && sessionStateRef.current === "disconnected") {
+      wakeListenerRef.current?.start();
+    } else if (!nextEnabled) {
+      wakeListenerRef.current?.stop();
+    }
+  }, []);
+
+  // Poll Windows Bridge background wake-word events when connected & enabled
+  useEffect(() => {
+    if (windowsStatus !== "connected" || !memory.wakeWordEnabled) return;
+    const id = window.setInterval(async () => {
+      const wake = await fetchWakeWordStatus(lastWinWakeIdRef.current);
+      if (!wake) return;
+      setWinWakeState(wake);
+      if (wake.latest_event_id > lastWinWakeIdRef.current) {
+        lastWinWakeIdRef.current = wake.latest_event_id;
+      }
+      if (wake.pending_events && wake.pending_events.length > 0) {
+        const latest = wake.pending_events[wake.pending_events.length - 1];
+        handleWakeTrigger(latest.phrase);
+      }
+    }, 1800);
+    return () => window.clearInterval(id);
+  }, [windowsStatus, memory.wakeWordEnabled, handleWakeTrigger]);
+
   // Call duration timer
   useEffect(() => {
-    if (sessionState !== "listening" && sessionState !== "speaking") {
+    if (
+      sessionState !== "listening" &&
+      sessionState !== "thinking" &&
+      sessionState !== "speaking"
+    ) {
       return;
     }
     const timer = window.setInterval(() => {
@@ -375,19 +799,28 @@ export default function App() {
 
   const visualState: VisualVoiceState =
     sessionState === "disconnected"
-      ? hasConnectedOnce
-        ? "disconnected"
-        : "idle"
+      ? memory.wakeWordEnabled &&
+        (browserWakeStatus === "standby" || Boolean(winWakeState?.running))
+        ? "standby"
+        : hasConnectedOnce
+          ? "disconnected"
+          : "idle"
       : sessionState;
 
-  const isLive = sessionState === "listening" || sessionState === "speaking";
+  const isLive =
+    sessionState === "listening" ||
+    sessionState === "thinking" ||
+    sessionState === "speaking";
 
   const handlePrimaryAction = async () => {
     const session = sessionRef.current;
     if (!session) return;
 
     if (sessionState === "disconnected") {
-      await session.connect(memory.voice, memory.vibeMode, memory);
+      await session.connect(memory.voice, memory.vibeMode, memory, {
+        status: windowsStatusRef.current,
+        catalog: windowsCatalogRef.current,
+      });
       return;
     }
 
@@ -495,32 +928,228 @@ export default function App() {
     );
   };
 
+  const handleConnectWindows = async (port: number, token: string) => {
+    setWindowsPort(port);
+    setWindowsToken(token);
+    setWindowsBridgeConfig(port, token);
+    const res = await refreshWindowsBridge();
+
+    const ok = res.status === "connected";
+    const label =
+      res.status === "connected"
+        ? "Windows Bridge Connected"
+        : res.status === "needs_pairing"
+          ? "Pairing Token Required"
+          : res.status === "not_windows"
+            ? "Non-Windows Host Detected"
+            : "Bridge Connection Failed";
+
+    const detail =
+      res.status === "connected"
+        ? `Connected to http://127.0.0.1:${port}${res.os ? ` (${res.os})` : ""}.`
+        : res.errorDetail ||
+          `Could not verify Windows Bridge at http://127.0.0.1:${port}.`;
+
+    setWindowsExecStatus({
+      ok,
+      label,
+      detail,
+      endpoint: "/health",
+      timestamp: Date.now(),
+    });
+
+    showActionBanner({
+      id: `win_connect_${Date.now()}`,
+      name: "windowsAction",
+      label,
+      detail,
+      isError: !ok,
+      autoOpened: ok,
+      timestamp: Date.now(),
+    });
+  };
+
+  const handleOpenAllowedApp = async (appKey: string) => {
+    const out = await openAllowedWindowsApp(appKey);
+    if (out.bridgeOffline) {
+      setWindowsStatus("offline");
+    } else if (out.needsPairing) {
+      setWindowsStatus("needs_pairing");
+    } else if (out.ok) {
+      setWindowsStatus("connected");
+    }
+
+    const execStatus: WindowsExecutionStatus = {
+      ok: out.ok,
+      label: out.label,
+      detail: out.message,
+      appName: out.appName,
+      endpoint: out.endpoint,
+      timestamp: Date.now(),
+    };
+    setWindowsExecStatus(execStatus);
+
+    showActionBanner({
+      id: `win_open_${Date.now()}`,
+      name: "windowsAction",
+      label: out.label,
+      detail: out.message,
+      isError: !out.ok,
+      autoOpened: out.ok,
+      timestamp: Date.now(),
+    });
+  };
+
+  const handleRequestCloseApp = (appKey: string) => {
+    setPendingWinConfirm({
+      id: `win_close_${Date.now()}`,
+      kind: "close_app",
+      title: `Close ${appKey}?`,
+      detail: `Zoya will gracefully close running ${appKey} processes.`,
+      endpoint: "/apps/close",
+      payload: { app_name: appKey },
+      createdAt: Date.now(),
+    });
+  };
+
+  const handleRequestPowerAction = (
+    action: "lock" | "sleep" | "restart" | "shutdown"
+  ) => {
+    setPendingWinConfirm({
+      id: `win_power_${Date.now()}`,
+      kind: "system_power",
+      title: `Confirm Windows ${action.toUpperCase()}?`,
+      detail:
+        action === "lock"
+          ? "Lock your Windows 11 workstation immediately."
+          : `Execute Windows 11 ${action}? Save open work before approving.`,
+      endpoint: "/system/power",
+      payload: { action },
+      createdAt: Date.now(),
+    });
+  };
+
+  const handleQuickWindowsAction = async (
+    path: string,
+    body?: Record<string, unknown>
+  ): Promise<Record<string, unknown> | null> => {
+    const out = await executeWindowsBridgeDirect(path, body);
+    const label = out.ok ? "Windows command complete" : "Windows command failed";
+    setWindowsExecStatus({
+      ok: out.ok,
+      label,
+      detail: out.message,
+      endpoint: path,
+      timestamp: Date.now(),
+    });
+    showActionBanner({
+      id: `win_quick_${Date.now()}`,
+      name: "windowsAction",
+      label,
+      detail: out.message,
+      isError: !out.ok,
+      autoOpened: out.ok,
+      timestamp: Date.now(),
+    });
+    return out.data ?? null;
+  };
+
+  const handleApproveWindowsConfirmation = async () => {
+    if (!pendingWinConfirm) return;
+    const item = pendingWinConfirm;
+    setPendingWinConfirm(null);
+    const out = await confirmPendingWindowsAction(item);
+    const label = out.ok ? item.title.replace(/\?$/, "") : "Action failed";
+    setWindowsExecStatus({
+      ok: out.ok,
+      label,
+      detail: out.message,
+      endpoint: item.endpoint,
+      timestamp: Date.now(),
+    });
+    showActionBanner({
+      id: `win_confirmed_${Date.now()}`,
+      name: "windowsAction",
+      label,
+      detail: out.message,
+      isError: !out.ok,
+      autoOpened: out.ok,
+      timestamp: Date.now(),
+    });
+  };
+
+  const handleControlWinWakeWord = async (
+    action:
+      | "start"
+      | "stop"
+      | "mic_allow"
+      | "mic_deny"
+      | "enable_autostart"
+      | "disable_autostart"
+      | "test_trigger"
+  ) => {
+    const res = await controlWakeWord(action);
+    setWinWakeState(res);
+    showActionBanner({
+      id: `win_wake_${Date.now()}`,
+      name: "windowsAction",
+      label: res.ok ? "Wake Word Updated" : "Wake Word Error",
+      detail: res.message || res.error || `Engine: ${res.engine}`,
+      isError: !res.ok,
+      autoOpened: res.ok,
+      timestamp: Date.now(),
+    });
+  };
+
+  const handleRefreshAppsCatalog = async () => {
+    await refreshDiscoveredApps();
+    const disc = await fetchDiscoveredApps();
+    if (disc) {
+      setDiscoveredApps(disc.apps);
+      setAppCategories(disc.categories);
+    }
+  };
+
   const activeRunningTimer = timers.find((t) => t.status === "running");
   const ringingTimers = timers.filter((t) => t.status === "ringing");
 
   const statusText =
-    visualState === "idle"
-      ? "Ready"
-      : visualState === "disconnected"
-        ? "Disconnected"
-        : visualState === "connecting"
-          ? "Connecting"
-          : visualState === "speaking"
-            ? "Speaking"
-            : isMuted
-              ? "Muted"
-              : "Listening";
+    visualState === "standby"
+      ? 'Standby · Say "Hey Zoya"'
+      : visualState === "idle"
+        ? memory.wakeWordEnabled && browserWakeStatus === "starting"
+          ? "Starting Wake Mic…"
+          : memory.wakeWordEnabled && browserWakeStatus === "error"
+            ? "Wake Error — Tap Wake"
+            : "Ready"
+        : visualState === "disconnected"
+          ? memory.wakeWordEnabled && browserWakeStatus === "error"
+            ? "Wake Error — Tap Wake"
+            : "Disconnected"
+          : visualState === "connecting"
+            ? "Connecting"
+            : visualState === "thinking"
+              ? "Thinking"
+              : visualState === "speaking"
+                ? "Speaking"
+                : isMuted
+                  ? "Muted"
+                  : "Listening";
 
   const statusTone =
     visualState === "speaking"
       ? "text-fuchsia-300"
-      : visualState === "listening"
-        ? isMuted
-          ? "text-pink-300"
-          : "text-indigo-300"
-        : visualState === "connecting"
-          ? "text-violet-300"
-          : "text-violet-200/70";
+      : visualState === "thinking"
+        ? "text-pink-300"
+        : visualState === "standby"
+          ? "text-emerald-300"
+          : visualState === "listening"
+            ? isMuted
+              ? "text-pink-300"
+              : "text-indigo-300"
+            : visualState === "connecting"
+              ? "text-violet-300"
+              : "text-violet-200/70";
 
   return (
     <div
@@ -535,8 +1164,8 @@ export default function App() {
         sampleSpectrum={sampleSpectrum}
       />
 
-      {/* Top Bar: Zoya AI Branding + Active Timer + Vibe Mode + Hub */}
-      <header className="relative z-20 mx-auto flex w-full max-w-6xl items-center justify-between gap-3 px-4 pt-4 pb-1 sm:px-8 sm:pt-6">
+      {/* Top Bar: Zoya AI Branding + Windows Status + Vibe Mode + Hub */}
+      <header className="relative z-20 mx-auto flex w-full max-w-6xl items-center justify-between gap-2.5 px-4 pt-4 pb-1 sm:px-8 sm:pt-6">
         <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
           <span className="font-display text-lg font-semibold tracking-tight text-white sm:text-xl">
             Zoya{" "}
@@ -569,6 +1198,69 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-2">
+          {/* Wake Word Standby Toggle ("Hey Zoya") */}
+          <button
+            type="button"
+            onClick={handleToggleWakeWord}
+            title='Toggle hands-free "Hey Zoya" wake word standby'
+            className={`inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 backdrop-blur-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300 ${
+              memory.wakeWordEnabled
+                ? browserWakeStatus === "error"
+                  ? "border-rose-400/45 bg-rose-500/15 text-rose-100"
+                  : "border-emerald-400/45 bg-emerald-500/15 text-emerald-100"
+                : "border-white/10 bg-white/[0.04] text-violet-200/75 hover:bg-white/10"
+            }`}
+          >
+            <Mic className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">
+              {memory.wakeWordEnabled
+                ? browserWakeStatus === "standby"
+                  ? "Hey Zoya On"
+                  : browserWakeStatus === "starting"
+                    ? "Starting…"
+                    : browserWakeStatus === "error"
+                      ? "Wake Retry"
+                      : "Hey Zoya On"
+                : "Wake Off"}
+            </span>
+          </button>
+
+          {/* Windows Desktop Bridge Status Indicator */}
+          <button
+            type="button"
+            onClick={() => {
+              setDrawerTab("windows");
+              setDrawerOpen(true);
+            }}
+            title="Windows 11 Desktop Bridge connection status"
+            className={`inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 backdrop-blur-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300 ${
+              windowsStatus === "connected"
+                ? "border-emerald-400/40 bg-emerald-500/15 text-emerald-100"
+                : windowsStatus === "needs_pairing"
+                  ? "border-amber-400/40 bg-amber-500/15 text-amber-100"
+                  : "border-white/10 bg-white/[0.04] text-violet-200/75 hover:bg-white/10"
+            }`}
+          >
+            <span
+              className={`h-2 w-2 rounded-full ${
+                windowsStatus === "connected"
+                  ? "bg-emerald-400"
+                  : windowsStatus === "needs_pairing"
+                    ? "bg-amber-400"
+                    : "bg-rose-400/80"
+              }`}
+              aria-hidden="true"
+            />
+            <Monitor className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">
+              {windowsStatus === "connected"
+                ? "Win 11"
+                : windowsStatus === "needs_pairing"
+                  ? "Pair Win"
+                  : "Win Off"}
+            </span>
+          </button>
+
           {/* Desktop Vibe Switcher */}
           <div
             className="hidden md:flex items-center gap-1 rounded-xl border border-white/10 bg-white/[0.04] p-1 backdrop-blur-md"
@@ -596,7 +1288,7 @@ export default function App() {
 
           {/* Desktop Voice Timbre Switcher */}
           <div
-            className="hidden lg:flex items-center gap-1 rounded-xl border border-white/10 bg-white/[0.04] p-1 backdrop-blur-md"
+            className="hidden xl:flex items-center gap-1 rounded-xl border border-white/10 bg-white/[0.04] p-1 backdrop-blur-md"
             role="group"
             aria-label="Zoya voice tone"
           >
@@ -635,7 +1327,7 @@ export default function App() {
             }`}
           >
             <Link2 className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">
+            <span className="hidden lg:inline">
               {autoTabLinked ? "Auto-Tab On" : "Auto-Tab"}
             </span>
           </button>
@@ -643,7 +1335,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setDrawerOpen(true)}
-            aria-label="Open Zoya Hub for links, timers, and memory"
+            aria-label="Open Zoya Hub for Windows, links, timers, and memory"
             className="relative inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-violet-100 transition-colors hover:bg-white/10 whitespace-nowrap shrink-0 backdrop-blur-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300"
           >
             <SlidersHorizontal className="h-3.5 w-3.5 text-violet-300" />
@@ -702,9 +1394,41 @@ export default function App() {
             · {memory.vibeMode}
           </span>
         </motion.div>
+
+        {/* Standby Wake Word Interim Feedback or Live Voice Transcription Overlay */}
+        <AnimatePresence>
+          {visualState === "standby" && wakeHeardText ? (
+            <motion.div
+              initial={{ opacity: 0, y: 4 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 4 }}
+              className="mt-2.5 max-w-md rounded-xl border border-emerald-400/20 bg-emerald-950/40 px-3 py-1.5 text-center backdrop-blur-md"
+            >
+              <span className="text-[11px] text-emerald-200/80">
+                Heard: &ldquo;{wakeHeardText}&rdquo;
+              </span>
+            </motion.div>
+          ) : (
+            memory.showLiveCaptions && liveCaption && liveCaption.text && (
+              <motion.div
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: 6 }}
+                className="mt-3 max-w-lg rounded-2xl border border-white/10 bg-[#0e0a1c]/80 px-4 py-2 text-center backdrop-blur-xl shadow-lg"
+              >
+                <span className="mr-1.5 text-[10px] font-semibold uppercase tracking-wider text-violet-300/80">
+                  {liveCaption.role === "user" ? "You:" : "Zoya:"}
+                </span>
+                <span className="text-xs leading-relaxed text-violet-50">
+                  {liveCaption.text}
+                </span>
+              </motion.div>
+            )
+          )}
+        </AnimatePresence>
       </main>
 
-      {/* Bottom Ergonomic Controls + Ringing Alerts + Tool Action Feedback */}
+      {/* Bottom Ergonomic Controls + Sensitive Confirmation + Ringing Alerts + Action Toast */}
       <footer className="relative z-20 mx-auto flex w-full max-w-xl flex-col items-center gap-3 px-5 pb-6 pt-1 sm:pb-8">
         <AnimatePresence>
           {errorMessage && (
@@ -724,6 +1448,48 @@ export default function App() {
               >
                 <X className="h-4 w-4" />
               </button>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Sensitive Windows Operation Confirmation Card */}
+        <AnimatePresence>
+          {pendingWinConfirm && (
+            <motion.div
+              initial={{ opacity: 0, y: 8, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 8, scale: 0.98 }}
+              className="flex w-full items-center justify-between gap-3 rounded-2xl border border-amber-400/45 bg-[#1b1408]/92 px-4 py-3 backdrop-blur-xl shadow-lg"
+            >
+              <div className="flex min-w-0 items-center gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/20 text-amber-200">
+                  <AlertTriangle className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-semibold text-white">
+                    {pendingWinConfirm.title}
+                  </p>
+                  <p className="truncate text-xs text-amber-100/75">
+                    {pendingWinConfirm.detail}
+                  </p>
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setPendingWinConfirm(null)}
+                  className="min-h-[38px] cursor-pointer rounded-xl border border-white/15 bg-white/10 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/20"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleApproveWindowsConfirmation()}
+                  className="min-h-[38px] cursor-pointer rounded-xl bg-amber-500/40 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500/55"
+                >
+                  Approve
+                </button>
+              </div>
             </motion.div>
           )}
         </AnimatePresence>
@@ -778,10 +1544,20 @@ export default function App() {
               initial={{ opacity: 0, y: 10, scale: 0.98 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 10, scale: 0.98 }}
-              className="flex w-full items-center justify-between gap-3 rounded-2xl border border-violet-400/20 bg-[#110d20]/85 px-4 py-2.5 backdrop-blur-xl"
+              className={`flex w-full items-center justify-between gap-3 rounded-2xl border px-4 py-2.5 backdrop-blur-xl ${
+                latestAction.isError
+                  ? "border-rose-500/35 bg-rose-950/75"
+                  : "border-violet-400/20 bg-[#110d20]/85"
+              }`}
             >
               <div className="flex min-w-0 items-center gap-3">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-violet-500/20 text-violet-200">
+                <div
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                    latestAction.isError
+                      ? "bg-rose-500/25 text-rose-200"
+                      : "bg-violet-500/20 text-violet-200"
+                  }`}
+                >
                   {latestAction.name === "copyToClipboard" ? (
                     <Check className="h-4 w-4" />
                   ) : latestAction.name === "setVisualMood" ||
@@ -795,6 +1571,11 @@ export default function App() {
                     <Clock className="h-4 w-4" />
                   ) : latestAction.name === "lookupLiveInfo" ? (
                     <Globe className="h-4 w-4" />
+                  ) : latestAction.name === "manageNote" ||
+                    latestAction.name === "manageTask" ? (
+                    <CheckSquare className="h-4 w-4" />
+                  ) : latestAction.name === "windowsAction" ? (
+                    <Monitor className="h-4 w-4" />
                   ) : latestAction.name === "controlVoice" ? (
                     <MicOff className="h-4 w-4" />
                   ) : (
@@ -806,7 +1587,7 @@ export default function App() {
                     {latestAction.label}
                   </p>
                   {latestAction.detail && (
-                    <p className="truncate text-xs text-violet-200/60">
+                    <p className="truncate text-xs text-violet-200/65">
                       {latestAction.detail}
                     </p>
                   )}
@@ -872,6 +1653,49 @@ export default function App() {
           setLinks([]);
           saveZoyaLinks([]);
         }}
+        history={history}
+        onClearHistory={() => {
+          setHistory([]);
+          saveZoyaHistory([]);
+        }}
+        notes={notes}
+        onAddNote={(title, content) => {
+          const now = Date.now();
+          setNotes((prev) => [
+            {
+              id: `note_${now}_${Math.random().toString(36).slice(2, 6)}`,
+              title,
+              content,
+              createdAt: now,
+              updatedAt: now,
+            },
+            ...prev,
+          ].slice(0, 50));
+        }}
+        onDeleteNote={(id) => {
+          setNotes((prev) => prev.filter((n) => n.id !== id));
+        }}
+        tasks={tasks}
+        onAddTask={(title, priority: TaskPriority) => {
+          setTasks((prev) => [
+            {
+              id: `task_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              title,
+              done: false,
+              priority,
+              createdAt: Date.now(),
+            },
+            ...prev,
+          ].slice(0, 50));
+        }}
+        onToggleTask={(id) => {
+          setTasks((prev) =>
+            prev.map((t) => (t.id === id ? { ...t, done: !t.done } : t))
+          );
+        }}
+        onDeleteTask={(id) => {
+          setTasks((prev) => prev.filter((t) => t.id !== id));
+        }}
         timers={timers}
         onQuickTimer={handleQuickTimer}
         onTogglePauseTimer={handleTogglePauseTimer}
@@ -886,6 +1710,23 @@ export default function App() {
             autoLinkOnStart: !prev.autoLinkOnStart,
           }))
         }
+        onToggleWakeWord={handleToggleWakeWord}
+        onChangeWakeLanguage={(lang: WakeLanguageType) =>
+          setMemory((prev) => ({ ...prev, wakeLanguage: lang }))
+        }
+        onToggleWakeChime={() =>
+          setMemory((prev) => ({
+            ...prev,
+            wakeChimeEnabled: !prev.wakeChimeEnabled,
+          }))
+        }
+        onToggleLiveCaptions={() =>
+          setMemory((prev) => ({
+            ...prev,
+            showLiveCaptions: !prev.showLiveCaptions,
+          }))
+        }
+        browserWakeStatus={browserWakeStatus}
         onUpdateProfileField={(field, value) =>
           setMemory((prev) => ({ ...prev, [field]: value }))
         }
@@ -897,6 +1738,25 @@ export default function App() {
           const res = removeMemoryFact(memory, "__all__");
           setMemory(res.memory);
         }}
+        windowsStatus={windowsStatus}
+        windowsPort={windowsPort}
+        windowsToken={windowsToken}
+        windowsCatalog={windowsCatalog}
+        windowsSystemInfo={windowsSystemInfo}
+        windowsExecStatus={windowsExecStatus}
+        discoveredApps={discoveredApps}
+        appCategories={appCategories}
+        devTools={devTools}
+        windowsLogs={windowsLogs}
+        winWakeState={winWakeState}
+        onConnectWindows={handleConnectWindows}
+        onRefreshWindows={refreshWindowsBridge}
+        onRefreshAppsCatalog={handleRefreshAppsCatalog}
+        onOpenAllowedApp={handleOpenAllowedApp}
+        onCloseAllowedApp={handleRequestCloseApp}
+        onQuickWindowsAction={handleQuickWindowsAction}
+        onRequestPowerAction={handleRequestPowerAction}
+        onControlWinWakeWord={handleControlWinWakeWord}
       />
     </div>
   );

@@ -1,0 +1,9 @@
+fastapi>=0.115.0
+uvicorn>=0.32.0
+pydantic>=2.9.0
+psutil>=6.0.0
+Pillow>=10.4.0
+pycaw>=20240210; platform_system == "Windows"
+comtypes>=1.4.8; platform_system == "Windows"
+openwakeword>=0.6.0; platform_system == "Windows" and python_version < "3.13"
+sounddevice>=0.5.0; platform_system == "Windows"

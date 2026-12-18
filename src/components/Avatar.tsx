@@ -308,14 +308,22 @@ export function Avatar({
       const eyeGlowIntensity =
         st === "speaking"
           ? 0.78 + smoothEnergy * 0.55
-          : st === "listening"
-            ? 0.65 + smoothEnergy * 0.45
-            : st === "connecting"
-              ? 0.7 + Math.sin(time * 5) * 0.25
-              : 0.45 + Math.sin(time * 1.4) * 0.1;
+          : st === "thinking"
+            ? 0.76 + Math.sin(time * 6.5) * 0.22
+            : st === "listening"
+              ? 0.65 + smoothEnergy * 0.45
+              : st === "standby"
+                ? 0.54 + Math.sin(time * 2.2) * 0.14
+                : st === "connecting"
+                  ? 0.7 + Math.sin(time * 5) * 0.25
+                  : 0.45 + Math.sin(time * 1.4) * 0.1;
 
       const eyeColor =
-        st === "listening" ? "147, 157, 255" : glowTheme.eye;
+        st === "listening"
+          ? "147, 157, 255"
+          : st === "standby"
+            ? "110, 231, 183"
+            : glowTheme.eye;
 
       drawEyeGlow(LEFT_EYE, eyeGlowIntensity, gazeX, gazeY, eyeColor, blinkClose);
       drawEyeGlow(RIGHT_EYE, eyeGlowIntensity, gazeX, gazeY, eyeColor, blinkClose);
@@ -330,9 +338,11 @@ export function Avatar({
       const corePulse =
         st === "speaking"
           ? 0.5 + smoothEnergy * 0.6
-          : st === "connecting"
-            ? 0.45 + Math.sin(time * 6) * 0.28
-            : 0.28 + Math.sin(time * 1.6) * 0.12;
+          : st === "thinking"
+            ? 0.52 + Math.sin(time * 5.2) * 0.24
+            : st === "connecting"
+              ? 0.45 + Math.sin(time * 6) * 0.28
+              : 0.28 + Math.sin(time * 1.6) * 0.12;
       const coreGrad = ctx.createRadialGradient(
         COLLAR_GEM.cx,
         COLLAR_GEM.cy,
@@ -367,11 +377,15 @@ export function Avatar({
   const stateMotion =
     visualState === "listening"
       ? { scale: 1.025, rotateZ: 1.5, y: -2 }
-      : visualState === "speaking"
-        ? { scale: 1.035, rotateZ: -0.8, y: -4 }
-        : visualState === "connecting"
-          ? { scale: 1.01, rotateZ: 0, y: 0 }
-          : { scale: 1, rotateZ: 0, y: 0 };
+      : visualState === "thinking"
+        ? { scale: 1.02, rotateZ: -1.0, y: -2 }
+        : visualState === "speaking"
+          ? { scale: 1.035, rotateZ: -0.8, y: -4 }
+          : visualState === "standby"
+            ? { scale: 1.008, rotateZ: 0, y: -1 }
+            : visualState === "connecting"
+              ? { scale: 1.01, rotateZ: 0, y: 0 }
+              : { scale: 1, rotateZ: 0, y: 0 };
 
   return (
     <motion.div
@@ -396,9 +410,13 @@ export function Avatar({
           boxShadow:
             visualState === "speaking"
               ? `0 0 75px -10px ${glowTheme.rim}, inset 0 0 38px rgba(168, 85, 247, 0.25)`
-              : visualState === "listening"
-                ? `0 0 60px -12px rgba(129, 140, 248, 0.55), inset 0 0 32px rgba(129, 140, 248, 0.2)`
-                : `0 0 46px -14px ${glowTheme.rim}, inset 0 0 26px rgba(139, 92, 246, 0.14)`,
+              : visualState === "thinking"
+                ? `0 0 68px -10px rgba(244, 114, 182, 0.55), inset 0 0 34px rgba(168, 85, 247, 0.25)`
+                : visualState === "listening"
+                  ? `0 0 60px -12px rgba(129, 140, 248, 0.55), inset 0 0 32px rgba(129, 140, 248, 0.2)`
+                  : visualState === "standby"
+                    ? `0 0 52px -12px rgba(52, 211, 153, 0.42), inset 0 0 28px rgba(52, 211, 153, 0.14)`
+                    : `0 0 46px -14px ${glowTheme.rim}, inset 0 0 26px rgba(139, 92, 246, 0.14)`,
         }}
       >
         <canvas
