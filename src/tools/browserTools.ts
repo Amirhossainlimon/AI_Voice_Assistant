@@ -1,3 +1,5 @@
+import { TimerKind, ZoyaTimerItem, ZoyaVibeMode } from "../storage/zoyaStore";
+
 export type VisualMood = "violet" | "crimson" | "cyan" | "amber";
 
 export interface ToolCallPayload {
@@ -13,7 +15,13 @@ export interface ToolActionEvent {
     | "searchWeb"
     | "copyToClipboard"
     | "setVisualMood"
-    | "controlVoice";
+    | "controlVoice"
+    | "rememberUserFact"
+    | "forgetUserFact"
+    | "setVibeMode"
+    | "setTimerOrReminder"
+    | "manageTimer"
+    | "lookupLiveInfo";
   label: string;
   url?: string;
   detail?: string;
@@ -27,9 +35,32 @@ export interface ToolExecutionCallbacks {
   onMoodChange: (mood: VisualMood) => void;
   onActionEvent: (event: ToolActionEvent) => void;
   onControlVoice?: (action: "mute" | "unmute" | "disconnect") => void;
+  onRememberFact?: (
+    category: "name" | "style" | "preference",
+    value: string
+  ) => void;
+  onForgetFact?: (keyword: string) => number;
+  onVibeChange?: (vibe: ZoyaVibeMode) => void;
+  onSetTimer?: (params: {
+    kind: TimerKind;
+    label: string;
+    durationSeconds: number;
+    targetEpochMs: number;
+  }) => ZoyaTimerItem;
+  onManageTimer?: (
+    action: "list" | "cancel" | "pause" | "resume" | "dismiss",
+    labelOrId?: string
+  ) => Record<string, unknown>;
+  onRecordLink?: (entry: {
+    title: string;
+    subtitle: string;
+    url: string;
+    platform: string;
+  }) => void;
 }
 
 const VALID_MOODS = new Set<VisualMood>(["violet", "crimson", "cyan", "amber"]);
+const VALID_VIBES = new Set<ZoyaVibeMode>(["playful", "sassy", "caring"]);
 
 const SITE_SHORTCUTS: Record<string, string> = {
   youtube: "https://www.youtube.com",
@@ -73,6 +104,7 @@ export function hasLinkedAutoTab(): boolean {
 }
 
 export function linkAutoTab(): boolean {
+  if (hasLinkedAutoTab()) return true;
   try {
     const tab = window.open("about:blank", "zoya_ai_companion_tab");
     if (!tab) return false;
@@ -84,13 +116,12 @@ export function linkAutoTab(): boolean {
         <div style="margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#05040a;color:#f5f2ff;font-family:system-ui,-apple-system,sans-serif;text-align:center;padding:24px;">
           <div style="width:14px;height:14px;border-radius:9999px;background:linear-gradient(135deg,#8b5cf6,#ec4899);box-shadow:0 0 24px rgba(168,85,247,0.8);margin-bottom:16px;"></div>
           <h1 style="margin:0 0 8px;font-size:20px;font-weight:600;">Zoya AI Auto-Tab Linked</h1>
-          <p style="margin:0;font-size:14px;color:rgba(221,214,254,0.72);max-width:340px;">Return to your Zoya AI voice tab and speak any search or website command—results will open here automatically.</p>
+          <p style="margin:0;font-size:14px;color:rgba(221,214,254,0.72);max-width:360px;">Return to your Zoya AI voice tab and speak any search or website command—results will open here automatically.</p>
         </div>`;
     } catch {
       // Cross-origin once navigated; safe to ignore
     }
 
-    // Bring focus back to the Zoya AI voice tab so the user stays on the voice UI
     try {
       window.focus();
     } catch {
@@ -106,9 +137,6 @@ export function openUrlAutomatically(url: string): {
   opened: boolean;
   mode: "new_tab" | "companion_tab" | "blocked";
 } {
-  // 1. Try opening a genuine new tab directly via window.open (do NOT pass noopener
-  //    in features, because passing noopener forces browsers to return null even
-  //    when the tab opens; sever opener manually right after).
   try {
     const newTab = window.open(url, "_blank");
     if (newTab) {
@@ -128,7 +156,6 @@ export function openUrlAutomatically(url: string): {
     // Fall through to companion tab
   }
 
-  // 2. If async popup was blocked, reuse the linked companion tab if active
   try {
     if (companionTabRef && !companionTabRef.closed) {
       companionTabRef.location.href = url;
@@ -356,6 +383,13 @@ export function executeBrowserToolSync(
 
       const nav = openUrlAutomatically(safeUrl);
 
+      callbacks.onRecordLink?.({
+        title: label,
+        subtitle: hostname,
+        url: safeUrl,
+        platform: hostname,
+      });
+
       callbacks.onActionEvent({
         id: eventId,
         name: "openWebsite",
@@ -399,6 +433,13 @@ export function executeBrowserToolSync(
         ? `${platformName} (${filterLabel}): ${cleanQuery}`
         : `${platformName}: ${cleanQuery}`;
 
+      callbacks.onRecordLink?.({
+        title: cleanQuery,
+        subtitle: filterLabel ? `${platformName} · ${filterLabel}` : platformName,
+        url,
+        platform: platformName,
+      });
+
       callbacks.onActionEvent({
         id: eventId,
         name: "searchWeb",
@@ -406,7 +447,7 @@ export function executeBrowserToolSync(
         url,
         detail: nav.opened
           ? `Opened in ${nav.mode === "companion_tab" ? "linked tab" : "new tab"}`
-          : "Pop-up blocked · Tap Open or Enable Auto-Tabs",
+          : "Pop-up blocked · Tap Open or Auto-Tabs",
         autoOpened: nav.opened,
         popupBlocked: !nav.opened,
         timestamp: Date.now(),
@@ -422,6 +463,191 @@ export function executeBrowserToolSync(
         contentType: filterLabel ?? "all",
         url,
       };
+    }
+
+    case "rememberUserFact": {
+      const rawCategory =
+        typeof args.category === "string"
+          ? args.category.toLowerCase().trim()
+          : "preference";
+      const category: "name" | "style" | "preference" =
+        rawCategory === "name" || rawCategory === "style"
+          ? rawCategory
+          : "preference";
+      const value = typeof args.value === "string" ? args.value.trim() : "";
+
+      if (!value) {
+        return { success: false, error: "Memory value was empty." };
+      }
+
+      callbacks.onRememberFact?.(category, value);
+      callbacks.onActionEvent({
+        id: eventId,
+        name: "rememberUserFact",
+        label:
+          category === "name"
+            ? `Remembered name: ${value}`
+            : category === "style"
+              ? `Saved style: ${value}`
+              : `Saved to memory`,
+        detail: category === "preference" ? value : undefined,
+        autoOpened: true,
+        timestamp: Date.now(),
+      });
+
+      return { success: true, category, value };
+    }
+
+    case "forgetUserFact": {
+      const keyword = typeof args.keyword === "string" ? args.keyword.trim() : "";
+      if (!keyword) {
+        return { success: false, error: "Specify what to forget." };
+      }
+
+      const removedCount = callbacks.onForgetFact?.(keyword) ?? 0;
+      callbacks.onActionEvent({
+        id: eventId,
+        name: "forgetUserFact",
+        label: removedCount > 0 ? "Updated memory" : "Nothing matched in memory",
+        detail: keyword,
+        autoOpened: true,
+        timestamp: Date.now(),
+      });
+
+      return { success: true, keyword, removedCount };
+    }
+
+    case "setVibeMode": {
+      const rawVibe =
+        typeof args.vibe === "string" ? args.vibe.toLowerCase().trim() : "";
+      const vibe = VALID_VIBES.has(rawVibe as ZoyaVibeMode)
+        ? (rawVibe as ZoyaVibeMode)
+        : null;
+
+      if (!vibe) {
+        return {
+          success: false,
+          error: "Vibe must be one of playful, sassy, or caring.",
+        };
+      }
+
+      callbacks.onVibeChange?.(vibe);
+      callbacks.onActionEvent({
+        id: eventId,
+        name: "setVibeMode",
+        label: `Vibe shifted to ${vibe}`,
+        autoOpened: true,
+        timestamp: Date.now(),
+      });
+
+      return { success: true, vibe };
+    }
+
+    case "setTimerOrReminder": {
+      const rawKind =
+        typeof args.kind === "string" ? args.kind.toLowerCase().trim() : "timer";
+      const kind: TimerKind =
+        rawKind === "alarm" || rawKind === "focus" ? rawKind : "timer";
+      const label =
+        typeof args.label === "string" && args.label.trim()
+          ? args.label.trim()
+          : kind === "focus"
+            ? "Focus session"
+            : kind === "alarm"
+              ? "Alarm"
+              : "Timer";
+
+      let durationSeconds =
+        typeof args.durationSeconds === "number" &&
+        Number.isFinite(args.durationSeconds)
+          ? Math.round(args.durationSeconds)
+          : 0;
+
+      const targetTimeIso =
+        typeof args.targetTimeIso === "string" ? args.targetTimeIso.trim() : "";
+      const now = Date.now();
+      let targetEpochMs = now + durationSeconds * 1000;
+
+      if (durationSeconds <= 0 && targetTimeIso) {
+        const parsedMs = Date.parse(targetTimeIso);
+        if (!Number.isNaN(parsedMs)) {
+          let diffSec = Math.round((parsedMs - now) / 1000);
+          if (diffSec <= 0 && kind === "alarm") {
+            diffSec += 86400;
+          }
+          if (diffSec > 0) {
+            durationSeconds = diffSec;
+            targetEpochMs = now + diffSec * 1000;
+          }
+        }
+      }
+
+      if (durationSeconds <= 0) {
+        durationSeconds = kind === "focus" ? 1500 : 300;
+        targetEpochMs = now + durationSeconds * 1000;
+      }
+
+      const created = callbacks.onSetTimer?.({
+        kind,
+        label,
+        durationSeconds,
+        targetEpochMs,
+      });
+
+      const mins = Math.floor(durationSeconds / 60);
+      const secs = durationSeconds % 60;
+      const readableDuration =
+        mins > 0
+          ? secs > 0
+            ? `${mins}m ${secs}s`
+            : `${mins}m`
+          : `${secs}s`;
+
+      callbacks.onActionEvent({
+        id: eventId,
+        name: "setTimerOrReminder",
+        label: `${label} (${readableDuration})`,
+        detail: kind === "focus" ? "Focus reminder active" : `${kind} running`,
+        autoOpened: true,
+        timestamp: Date.now(),
+      });
+
+      return {
+        success: true,
+        timer: created ?? { kind, label, durationSeconds },
+      };
+    }
+
+    case "manageTimer": {
+      const rawAction =
+        typeof args.action === "string" ? args.action.toLowerCase().trim() : "list";
+      const action =
+        rawAction === "cancel" ||
+        rawAction === "pause" ||
+        rawAction === "resume" ||
+        rawAction === "dismiss"
+          ? rawAction
+          : "list";
+      const labelOrId =
+        typeof args.labelOrId === "string" ? args.labelOrId.trim() : undefined;
+
+      const outcome = callbacks.onManageTimer?.(action, labelOrId) ?? {
+        success: true,
+        action,
+      };
+
+      if (action !== "list") {
+        callbacks.onActionEvent({
+          id: eventId,
+          name: "manageTimer",
+          label: `Timer ${action}ed`,
+          detail: labelOrId,
+          autoOpened: true,
+          timestamp: Date.now(),
+        });
+      }
+
+      return outcome;
     }
 
     case "copyToClipboard": {

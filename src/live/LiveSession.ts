@@ -1,5 +1,12 @@
 import { AudioStreamer } from "../audio/AudioStreamer";
 import {
+  TimerKind,
+  VoicePreset,
+  ZoyaMemoryProfile,
+  ZoyaTimerItem,
+  ZoyaVibeMode,
+} from "../storage/zoyaStore";
+import {
   executeBrowserToolSync,
   ToolActionEvent,
   ToolCallPayload,
@@ -12,7 +19,14 @@ export type SessionState =
   | "listening"
   | "speaking";
 
-export type VoicePreset = "Aoede" | "Zephyr" | "Kore" | "Leda";
+export type { VoicePreset };
+
+export interface LiveInfoPayload {
+  query: string;
+  category: string;
+  summary: string;
+  sources: Array<{ title: string; url: string }>;
+}
 
 export interface LiveSessionCallbacks {
   onStateChange: (state: SessionState) => void;
@@ -20,14 +34,44 @@ export interface LiveSessionCallbacks {
   onMoodChange: (mood: VisualMood) => void;
   onToolAction: (event: ToolActionEvent) => void;
   onControlVoice?: (action: "mute" | "unmute" | "disconnect") => void;
+  onRememberFact?: (
+    category: "name" | "style" | "preference",
+    value: string
+  ) => void;
+  onForgetFact?: (keyword: string) => number;
+  onVibeChange?: (vibe: ZoyaVibeMode) => void;
+  onSetTimer?: (params: {
+    kind: TimerKind;
+    label: string;
+    durationSeconds: number;
+    targetEpochMs: number;
+  }) => ZoyaTimerItem;
+  onManageTimer?: (
+    action: "list" | "cancel" | "pause" | "resume" | "dismiss",
+    labelOrId?: string
+  ) => Record<string, unknown>;
+  onRecordLink?: (entry: {
+    title: string;
+    subtitle: string;
+    url: string;
+    platform: string;
+  }) => void;
+  onLiveInfo?: (info: LiveInfoPayload) => void;
 }
 
 type ServerMessage =
-  | { type: "ready"; voice: string }
+  | { type: "ready"; voice: string; vibe?: string }
   | { type: "audio"; data: string }
   | { type: "interrupted" }
   | { type: "turn_complete" }
   | { type: "tool_call"; functionCalls: ToolCallPayload[] }
+  | {
+      type: "live_info";
+      query: string;
+      category: string;
+      summary: string;
+      sources: Array<{ title: string; url: string }>;
+    }
   | { type: "error"; message: string }
   | { type: "closed"; reason?: string };
 
@@ -53,7 +97,11 @@ export class LiveSession {
     }
   }
 
-  public async connect(voice: VoicePreset = "Aoede"): Promise<void> {
+  public async connect(
+    voice: VoicePreset = "Aoede",
+    vibe: ZoyaVibeMode = "playful",
+    memory?: ZoyaMemoryProfile
+  ): Promise<void> {
     if (this.state !== "disconnected") return;
 
     this.isDisconnecting = false;
@@ -93,9 +141,33 @@ export class LiveSession {
     }
 
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const wsUrl = `${protocol}//${window.location.host}/live?voice=${encodeURIComponent(voice)}`;
+    const wsUrl = `${protocol}//${window.location.host}/live?voice=${encodeURIComponent(
+      voice
+    )}&vibe=${encodeURIComponent(vibe)}`;
     const ws = new WebSocket(wsUrl);
     this.ws = ws;
+
+    ws.onopen = () => {
+      try {
+        ws.send(
+          JSON.stringify({
+            type: "init_context",
+            vibe,
+            memory: memory
+              ? {
+                  userName: memory.userName,
+                  preferredStyle: memory.preferredStyle,
+                  preferences: memory.preferences.map((item) => item.text),
+                }
+              : undefined,
+            localTimeIso: new Date().toISOString(),
+            timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          })
+        );
+      } catch {
+        // Ignore send errors if socket closed
+      }
+    };
 
     ws.onmessage = (event: MessageEvent<string>) => {
       let msg: ServerMessage;
@@ -124,6 +196,15 @@ export class LiveSession {
         }
         case "tool_call": {
           this.handleToolCalls(msg.functionCalls);
+          break;
+        }
+        case "live_info": {
+          this.callbacks.onLiveInfo?.({
+            query: msg.query,
+            category: msg.category,
+            summary: msg.summary,
+            sources: msg.sources ?? [],
+          });
           break;
         }
         case "error": {
@@ -162,6 +243,12 @@ export class LiveSession {
         onMoodChange: this.callbacks.onMoodChange,
         onActionEvent: this.callbacks.onToolAction,
         onControlVoice: this.callbacks.onControlVoice,
+        onRememberFact: this.callbacks.onRememberFact,
+        onForgetFact: this.callbacks.onForgetFact,
+        onVibeChange: this.callbacks.onVibeChange,
+        onSetTimer: this.callbacks.onSetTimer,
+        onManageTimer: this.callbacks.onManageTimer,
+        onRecordLink: this.callbacks.onRecordLink,
       });
 
       return {
@@ -178,6 +265,18 @@ export class LiveSession {
           functionResponses,
         })
       );
+    }
+  }
+
+  public setVibe(vibe: ZoyaVibeMode): void {
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: "set_vibe", vibe }));
+    }
+  }
+
+  public notifyTimerAlert(kind: TimerKind, label: string): void {
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: "timer_alert", kind, label }));
     }
   }
 

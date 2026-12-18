@@ -171,9 +171,36 @@ export class AudioStreamer {
         },
       });
     } catch {
-      this.mediaStream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
-      });
+      try {
+        this.mediaStream = await navigator.mediaDevices.getUserMedia({
+          audio: true,
+        });
+      } catch (err) {
+        const name = err instanceof DOMException ? err.name : "";
+        const rawMsg = err instanceof Error ? err.message : "";
+        if (
+          name === "NotAllowedError" ||
+          name === "PermissionDeniedError" ||
+          /permission|denied|not allowed/i.test(rawMsg)
+        ) {
+          throw new Error(
+            "Microphone permission denied. Allow mic access in your browser's address bar settings (or open this app in a standalone tab) and try again."
+          );
+        }
+        if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+          throw new Error(
+            "No microphone was found on this device. Connect a mic and try again."
+          );
+        }
+        if (name === "NotReadableError" || name === "TrackStartError") {
+          throw new Error(
+            "Your microphone is busy in another app or tab. Close it and try again."
+          );
+        }
+        throw err instanceof Error
+          ? err
+          : new Error("Microphone access was denied or unavailable.");
+      }
     }
 
     if (this.inputCtx.state === "suspended") {
@@ -443,3 +470,42 @@ export class AudioStreamer {
     this.outputGainNode = null;
   }
 }
+
+export function playTimerChime(): void {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioCtx) return;
+
+    const ctx = new AudioCtx();
+    const notes = [587.33, 783.99, 1046.5]; // D5 -> G5 -> C6 crystalline chime
+    const startAt = ctx.currentTime + 0.02;
+
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const t = startAt + idx * 0.14;
+
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, t);
+
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(0.16, t + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.55);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.6);
+    });
+
+    window.setTimeout(() => {
+      void ctx.close().catch(() => undefined);
+    }, 1500);
+  } catch {
+    // Ignore autoplay restriction if audio context cannot start
+  }
+}
+

@@ -23,7 +23,6 @@ const IMG_H = 796;
 // Calibrated facial landmarks for /assets/aistudio/image_43938610.png
 const LEFT_EYE = { cx: 440.3, cy: 285.4, rx: 28, ry: 15.5 };
 const RIGHT_EYE = { cx: 581.5, cy: 285.0, rx: 28, ry: 15.5 };
-const MOUTH = { cx: 511, seamY: 444, width: 82 };
 const COLLAR_GEM = { cx: 503.1, cy: 648.5 };
 
 const MOOD_GLOW_COLORS: Record<
@@ -135,7 +134,6 @@ export function Avatar({
     const scratchBins = new Uint8Array(new ArrayBuffer(128));
     let frameId = 0;
     let time = 0;
-    let mouthOpen = 0;
     let smoothEnergy = 0;
     let blinkProgress = 0;
     let isBlinking = false;
@@ -240,20 +238,6 @@ export function Avatar({
         st === "listening" && mutedRef.current ? 0 : metrics.energy;
       smoothEnergy += (activeEnergy - smoothEnergy) * 0.24;
 
-      // Audio-driven mouth opening only when speaking
-      const targetMouth =
-        st === "speaking"
-          ? Math.min(
-              1,
-              metrics.vocalLow * 0.62 +
-                metrics.vocalMid * 0.78 +
-                (metrics.energy > 0.06
-                  ? Math.abs(Math.sin(time * 14)) * 0.14
-                  : 0)
-            )
-          : 0;
-      mouthOpen += (targetMouth - mouthOpen) * (targetMouth > mouthOpen ? 0.42 : 0.28);
-
       // Natural blinking scheduler
       if (!prefersReducedMotion) {
         if (!isBlinking && time >= nextBlinkTime) {
@@ -307,108 +291,7 @@ export function Avatar({
         }
       }
 
-      // 2. Articulated Speaking Mouth & Jaw + Gentle Smile
-      const jawDrop = mouthOpen * 12.5;
-      const smileLift =
-        st === "listening" || st === "speaking"
-          ? 2.2 + smoothEnergy * 1.4
-          : 1.0;
-
-      if (jawDrop > 0.35) {
-        // Draw shadowed oral cavity behind parted lips
-        ctx.save();
-        ctx.beginPath();
-        ctx.ellipse(
-          MOUTH.cx,
-          MOUTH.seamY + jawDrop * 0.42,
-          MOUTH.width * 0.34,
-          Math.max(2, jawDrop * 0.56),
-          0,
-          0,
-          Math.PI * 2
-        );
-        ctx.clip();
-
-        const cavityGrad = ctx.createRadialGradient(
-          MOUTH.cx,
-          MOUTH.seamY + jawDrop * 0.45,
-          2,
-          MOUTH.cx,
-          MOUTH.seamY + jawDrop * 0.45,
-          MOUTH.width * 0.42
-        );
-        cavityGrad.addColorStop(0, "#1c0512");
-        cavityGrad.addColorStop(0.65, "#2b0b1d");
-        cavityGrad.addColorStop(1, "#12040c");
-        ctx.fillStyle = cavityGrad;
-        ctx.fillRect(MOUTH.cx - 45, MOUTH.seamY - 6, 90, jawDrop + 20);
-
-        // Soft upper teeth specular hint when opening wider
-        if (jawDrop > 3.2) {
-          ctx.fillStyle = `rgba(244, 234, 248, ${Math.min(
-            0.68,
-            (jawDrop - 3.2) / 10
-          )})`;
-          ctx.beginPath();
-          ctx.ellipse(
-            MOUTH.cx,
-            MOUTH.seamY + 2.2,
-            20,
-            Math.min(4.2, jawDrop * 0.25),
-            0,
-            0,
-            Math.PI
-          );
-          ctx.fill();
-        }
-        ctx.restore();
-
-        // Draw articulated lower lip & chin slice from source image shifted downward
-        ctx.save();
-        ctx.beginPath();
-        ctx.moveTo(458, MOUTH.seamY + jawDrop * 0.15);
-        ctx.quadraticCurveTo(
-          MOUTH.cx,
-          MOUTH.seamY + jawDrop * 0.35,
-          564,
-          MOUTH.seamY + jawDrop * 0.15
-        );
-        ctx.lineTo(576, 526);
-        ctx.quadraticCurveTo(MOUTH.cx, 548, 446, 526);
-        ctx.closePath();
-        ctx.clip();
-
-        ctx.drawImage(
-          offscreen,
-          444,
-          MOUTH.seamY - 1,
-          134,
-          104,
-          444,
-          MOUTH.seamY - 1 + jawDrop,
-          134,
-          104
-        );
-        ctx.restore();
-      }
-
-      // Subtle natural smile corner uplift & lip sheen
-      if (smileLift > 0.5) {
-        ctx.save();
-        ctx.globalCompositeOperation = "soft-light";
-        ctx.strokeStyle = `rgba(255, 195, 220, ${0.14 + mouthOpen * 0.15})`;
-        ctx.lineWidth = 2;
-        ctx.lineCap = "round";
-        ctx.beginPath();
-        ctx.moveTo(476, 444);
-        ctx.quadraticCurveTo(470, 443 - smileLift, 466, 440 - smileLift);
-        ctx.moveTo(546, 444);
-        ctx.quadraticCurveTo(552, 443 - smileLift, 556, 440 - smileLift);
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      // 3. Glowing Purple Eyes + Attentive Gaze Micro-Motion
+      // 2. Glowing Purple Eyes + Attentive Gaze Micro-Motion
       const gazeX = prefersReducedMotion
         ? 0
         : st === "listening"
@@ -437,11 +320,11 @@ export function Avatar({
       drawEyeGlow(LEFT_EYE, eyeGlowIntensity, gazeX, gazeY, eyeColor, blinkClose);
       drawEyeGlow(RIGHT_EYE, eyeGlowIntensity, gazeX, gazeY, eyeColor, blinkClose);
 
-      // 4. Natural Blinking Eyelids
+      // 3. Natural Blinking Eyelids
       drawEyelidBlink(LEFT_EYE, blinkClose, true);
       drawEyelidBlink(RIGHT_EYE, blinkClose, false);
 
-      // 5. Collar Core Luminescence
+      // 4. Collar Core Luminescence
       ctx.save();
       ctx.globalCompositeOperation = "screen";
       const corePulse =
